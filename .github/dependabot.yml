@@ -5,6 +5,10 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    groups:
+      typescript-eslint:
+        patterns: ["typescript-eslint", "@typescript-eslint/*"]
+        update-types: ["minor", "patch"]
     ignore:
       # dist/ targets Node 22 (manifest.json engines), so stay on the matching typings.
       - dependency-name: "@types/node"
