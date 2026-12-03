@@ -20,14 +20,15 @@ test("patched glob matcher preserves source selection, ignored output, and type-
   expect(selected.every(result => result.errorCount === 0)).toBe(true);
 });
 
-test("patched minimatch bounds adversarial globstar parent expansion", () => {
+test("patched minimatch rejects over-budget globstar parent expansion", () => {
   const result = spawnSync("node", ["--input-type=module", "-e", `
+    import assert from "node:assert/strict";
     import { Minimatch } from "minimatch";
-    const matcher = new Minimatch("**/../a/b/".repeat(12) + "target", { optimizationLevel: 2, braceExpandMax: 64 });
-    if (matcher.globParts.length > 64) throw new Error("unbounded expansion");
+    assert.throws(() => new Minimatch("**/../a/b/".repeat(12) + "target", { optimizationLevel: 2, braceExpandMax: 64 }),
+      { name: "RangeError", message: /too many patterns/ });
     console.log("bounded");
   `], { encoding: "utf8", timeout: 3000 });
   expect(result.error).toBeUndefined();
-  expect(result.status).toBe(0);
+  expect(result.status, result.stderr).toBe(0);
   expect(result.stdout.trim()).toBe("bounded");
 });
