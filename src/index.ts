@@ -88,7 +88,7 @@ function registerJsonTool<S extends z.ZodRawShape>(
   handler: (args: z.output<z.ZodObject<S>>) => Promise<unknown>,
   inputSchema: S,
 ) {
-  const schema = z.object(inputSchema);
+  const schema = z.strictObject(inputSchema);
   server.registerTool<typeof outputSchema, typeof schema>(name, {
     description, inputSchema: schema, outputSchema,
     annotations: { readOnlyHint: readOnlyTools.has(name), destructiveHint: !readOnlyTools.has(name), openWorldHint: false },
