@@ -9,8 +9,9 @@ The latest published `@anthropic-ai/mcpb` was 2.1.2 at review time. It requires
 Zod 3, affected by [GHSA-mrhx-c7xc-m3w5](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5).
 Forcing its Zod schema implementation onto Zod 4 would be a separate migration.
 Instead, the repository now packages its four known files directly with fflate
-0.8.3 and validates the official manifest 0.3 JSON schema with Ajv 6.15.0. Both
-were already in the locked development graph; they are now explicit dependencies.
+0.8.3 and validates the official manifest 0.3 JSON schema with Ajv 8.20.0 and
+ajv-formats 3.0.1 (for the schema's `uri` and `email` formats). All three were
+already in the locked development graph; they are now explicit dependencies.
 The upstream schema and MIT license are in `schemas/`, with provenance/checksum.
 
 The `mcpb:validate`, `mcpb:pack`, and `mcpb:info` commands and `.mcpb` output path

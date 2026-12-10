@@ -3,6 +3,7 @@ import { resolve, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
 import Ajv from "ajv";
+import addFormats from "ajv-formats";
 import { zipSync, unzipSync } from "fflate";
 
 // This is a packager for this repository's four-file Node bundle, not a general MCPB CLI.
@@ -10,7 +11,9 @@ const files = ["LICENSE", "manifest.json", "package.json", "server/index.js"];
 const maxBytes = 20 * 1024 * 1024;
 const manifestMaxBytes = 256 * 1024;
 const schema = JSON.parse(readFileSync(new URL("../schemas/mcpb-manifest-v0.3.schema.json", import.meta.url), "utf8"));
-const ajv = new Ajv({ allErrors: false, jsonPointers: true });
+// Ajv 8 no longer bundles format validators; register the two formats the manifest schema uses.
+const ajv = new Ajv({ allErrors: false });
+addFormats(ajv, ["uri", "email"]);
 const validateSchema = ajv.compile(schema);
 
 export function validateManifest(manifest) {
