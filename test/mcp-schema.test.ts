@@ -71,6 +71,10 @@ const hasTask = spawnSync("task", ["--version"], { stdio: "ignore" }).status ===
     const tasks = JSON.parse((listed.content as { text: string }[])[0].text);
     expect(tasks).toHaveLength(1);
     expect(tasks[0].description).toBe("disposable MCP test");
+    expect(schema("list_tasks").additionalProperties).toBe(false);
+    // An unknown argument must fail loudly, not be stripped into an unfiltered export.
+    const unknownArgument = await client.callTool({ name: "list_tasks", arguments: { filter: "project:Nothing" } });
+    expect(unknownArgument.isError).toBe(true);
     const modified = await client.callTool({ name: "modify_task", arguments: {
       uuid: tasks[0].uuid, addTags: ["next"], removeTags: ["inbox"],
     } });
