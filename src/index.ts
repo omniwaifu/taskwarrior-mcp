@@ -68,7 +68,7 @@ import {
 
 const server = new McpServer({
   name: "taskwarrior-server",
-  version: "2.1.0",
+  version: "2.2.0",
 }, { maxToolInputElements: 25_000 });
 
 const readOnlyTools = new Set([
