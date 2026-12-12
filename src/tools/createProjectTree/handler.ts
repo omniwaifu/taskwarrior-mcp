@@ -2,6 +2,7 @@ import { isActionable, taskStatuses } from "../../utils/actionability.js";
 import type { CreateProjectTreeRequest, TaskWarriorTask } from "../../types/task.js";
 import { setTaskDependencies } from "../../utils/taskwarrior.js";
 import { handleAddTask } from "../addTask/handler.js";
+import { OperationError } from "../../utils/operationResult.js";
 import type { EnrichedResponse } from "../../utils/mcpResponseFormat.js";
 
 function validateGraph(tasks: CreateProjectTreeRequest["tasks"]): void {
@@ -45,6 +46,12 @@ export async function handleCreateProjectTree(args: CreateProjectTreeRequest): P
       insights: { summary: `Created project "${args.project_name}" with ${created.length} tasks` },
     };
   } catch (error) {
+    // A failed readback can still leave a successfully persisted root or child.
+    const uuid = error instanceof OperationError ? error.progress?.created_uuid : undefined;
+    if (typeof uuid === "string") {
+      if (!projectUuid) projectUuid = uuid;
+      else created.push({ uuid, description: args.tasks[created.length].description, index: created.length });
+    }
     return {
       status: "error", project_uuid: projectUuid, tasks: created,
       metadata: { total: created.length + (projectUuid ? 1 : 0) },

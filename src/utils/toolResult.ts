@@ -1,3 +1,6 @@
+import { runRequest } from "./cancellation.js";
+import { OperationError } from "./operationResult.js";
+
 function record(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
@@ -28,16 +31,19 @@ export function toTextResult(result: unknown) {
 }
 
 function failure(error: unknown) {
+  if (error instanceof OperationError) {
+    return toTextResult({ status: "error", ...error.progress, error: { code: error.code, message: error.message } });
+  }
   return toTextResult({ status: "error", error: { code: "TOOL_EXECUTION_ERROR", message: error instanceof Error ? error.message : String(error) } });
 }
 
 // Serialize read-modify-write operations. Rejections never poison the queue.
 let previous: Promise<unknown> = Promise.resolve();
 let pending = 0;
-export function runTool(handler: () => Promise<unknown>) {
+export function runTool(handler: () => Promise<unknown>, signal?: AbortSignal) {
   if (pending >= 100) return Promise.resolve(failure(new Error("Server busy: at most 100 tool requests may be queued.")));
   pending++;
-  const result = previous.then(handler).then(toTextResult, failure).finally(() => { pending--; });
+  const result = previous.then(() => runRequest(signal, handler)).then(toTextResult, failure).finally(() => { pending--; });
   previous = result.catch(() => undefined);
   return result;
 }

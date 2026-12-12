@@ -5,7 +5,7 @@ import { handleProcessInbox } from "../src/tools/processInbox/handler.ts";
 import { inspectEnvironment } from "../src/utils/diagnostics.ts";
 import { executeTaskWarriorCommandRaw } from "../src/utils/taskwarrior.ts";
 import { beforeEach, afterEach, describe, test, expect } from "bun:test";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { appendFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -144,6 +144,9 @@ const available = spawnSync("task", ["--version"], { stdio: "ignore" }).status =
     const shallow = await handleGetTaskTree({ uuid: root.uuid, depth: 1 });
     expect(shallow.nodes).toHaveLength(2);
     expect(shallow.metadata.truncated).toBe(true);
+    const rest = await handleGetTaskTree({ uuid: root.uuid.toUpperCase(), depth: 1, cursor: shallow.metadata.next_cursor });
+    expect(rest.nodes).toMatchObject([{ task: { uuid: grandchild.uuid }, depth: 2 }]);
+    expect(rest.metadata.truncated).toBe(false);
     expect((await handleGetTaskTree({ project: "Tree", max_nodes: 1 })).metadata.truncated).toBe(true);
     await expect(handleGetTaskTree({})).rejects.toThrow("Specify");
     expect((await handleGetTaskTree({ project: "Missing" })).nodes).toEqual([]);
@@ -159,10 +162,11 @@ const available = spawnSync("task", ["--version"], { stdio: "ignore" }).status =
   });
 
   test("priority sorting follows configured order and batch edits share individual fields", async () => {
+    appendFileSync(join(directory, "taskrc"), "uda.priority.values=M,L,H,\n");
     const parent = await handleAddTask({ description: "Parent", priority: "L" });
     const high = await handleAddTask({ description: "High", priority: "H" });
     await handleAddTask({ description: "Medium", priority: "M" });
-    expect((await handleQueryTasks({ sort_by: "priority" })).tasks.map(task => task.priority)).toEqual(["H", "M", "L"]);
+    expect((await handleQueryTasks({ sort_by: "priority" })).tasks.map(task => task.priority)).toEqual(["M", "L", "H"]);
     const update = BatchModifyTasksRequestSchema.parse({ uuids: [high.uuid], modifications: { parent: parent.uuid, addDepends: [parent.uuid], estimated_minutes: 10 } });
     expect((await handleBatchModifyTasks(update)).status).toBe("success");
     expect(await getTaskByUuid(high.uuid)).toMatchObject({ mcp_parent: parent.uuid, depends: [parent.uuid], estimated_minutes: 10 });
@@ -192,6 +196,91 @@ const available = spawnSync("task", ["--version"], { stdio: "ignore" }).status =
     const report = await inspectEnvironment();
     expect(report.status).toBe("error");
     expect(report.checks.find(check => check.name === "taskwarrior")?.message).toContain("TASK_BIN");
+  });
+
+  test("only open inbox items can be deleted through clarification", async () => {
+    appendFileSync(join(directory, "taskrc"), "confirmation=yes\n");
+    const ordinary = await handleAddTask({ description: "Ordinary" });
+    const done = await handleQuickCapture({ description: "Completed" });
+    await executeTaskWarriorCommandRaw([done.uuid, "done"]);
+    const habit = await handleAddTask({ description: "Template", tags: ["inbox"], recur: "daily", due: "tomorrow" });
+    for (const [item, status] of [[ordinary, "pending"], [done, "completed"], [habit, "recurring"]] as const) {
+      await expect(handleProcessInboxItem({ uuid: item.uuid, action: "delete" })).rejects.toThrow();
+      expect((await getTaskByUuid(item.uuid)).status).toBe(status);
+    }
+    const { uuid } = await handleQuickCapture({ description: "Discard" });
+    await expect(handleProcessInboxItem({ uuid, action: "delete", note: "Keep this" })).rejects.toThrow();
+    expect((await getTaskByUuid(uuid)).status).toBe("pending");
+    expect((await handleProcessInboxItem({ uuid, action: "delete" })).status).toBe("success");
+    expect((await getTaskByUuid(uuid)).status).toBe("deleted");
+  });
+
+  test("delegation and reclassification preserve independent wait dates until explicitly cleared", async () => {
+    const task = await handleAddTask({ description: "Later", tags: ["inbox"], wait: "2099-01-01" });
+    const uuid = task.uuid;
+    await handleProcessInboxItem({ uuid, action: "waiting", waiting_for: "Sam", follow_up: "tomorrow" });
+    expect((await getTaskByUuid(uuid)).wait).toBe(task.wait);
+    await handleProcessInboxItem({ uuid, action: "next_action" });
+    const later = await getTaskByUuid(uuid);
+    expect(later.wait).toBe(task.wait);
+    expect(later.waiting_for).toBeUndefined();
+    expect(later.follow_up).toBeUndefined();
+    expect((await handleGetNextActions({})).tasks).toEqual([]);
+    await handleProcessInboxItem({ uuid, action: "next_action", wait: "" });
+    expect((await getTaskByUuid(uuid)).wait).toBeUndefined();
+    expect((await handleGetNextActions({})).tasks).toMatchObject([{ uuid }]);
+  });
+
+  test("a blank project cannot consume an inbox item", async () => {
+    const { uuid } = await handleQuickCapture({ description: "Needs a name" });
+    await expect(handleProcessInboxItem({ uuid, action: "project", project: "  " })).rejects.toThrow("project name");
+    expect((await getTaskByUuid(uuid)).tags).toEqual(["inbox"]);
+  });
+
+  test("exact tag and project filters precede query totals and pages", async () => {
+    for (const [project, tag] of [["App", "work"], ["App.UI", "work"], ["Apple", "work"], ["App", "workshop"], ["App", "Work"]]) {
+      await handleAddTask({ description: project, project, tags: [tag] });
+    }
+    const args = { project: "App", tags: ["work"], sort_by: "description" as const, limit: 1 };
+    const first = await handleQueryTasks(args);
+    expect(first.page.total).toBe(2);
+    expect(first.tasks.map(task => task.project)).toEqual(["App"]);
+    const second = await handleQueryTasks({ ...args, cursor: first.page.next_cursor });
+    expect(second.tasks.map(task => task.project)).toEqual(["App.UI"]);
+    expect(second.page.has_more).toBe(false);
+  });
+
+  test("tree cursors reach omitted roots, siblings, deeper levels and disconnected cycles exactly once", async () => {
+    const project = "Forest";
+    const root = await handleAddTask({ description: "A", project });
+    const child = await handleAddTask({ description: "Child", project, parent: root.uuid });
+    const all = [root, child];
+    all.push(await handleAddTask({ description: "Second", project, parent: root.uuid }));
+    all.push(await handleAddTask({ description: "Deep", project, parent: child.uuid }));
+    for (const description of ["B", "C"]) all.push(await handleAddTask({ description, project }));
+    const a = await handleAddTask({ description: "X", project });
+    const b = await handleAddTask({ description: "Y", project, parent: a.uuid });
+    await modifyTask({ uuid: a.uuid, parent: b.uuid });
+    all.push(a, b);
+    const args = { project, depth: 0, max_nodes: 1 };
+    let page = await handleGetTaskTree(args);
+    const firstCursor = page.metadata.next_cursor;
+    expect(firstCursor).toBeDefined();
+    const ids = [];
+    for (let i = 0; i < all.length; i++) {
+      expect(page.nodes).toHaveLength(1);
+      ids.push(page.nodes[0].task.uuid);
+      if (!page.metadata.truncated) break;
+      expect(page.metadata.next_cursor).toBeDefined();
+      page = await handleGetTaskTree({ ...args, cursor: page.metadata.next_cursor });
+    }
+    expect(ids.sort()).toEqual(all.map(task => task.uuid).sort());
+    expect(page.metadata.truncated).toBe(false);
+    expect(page.metadata.next_cursor).toBeUndefined();
+    expect(page.warnings.join()).toContain("cycle");
+    await expect(handleGetTaskTree({ ...args, depth: 1, cursor: firstCursor })).rejects.toThrow("changed");
+    await modifyTask({ uuid: root.uuid, description: "Edited" });
+    await expect(handleGetTaskTree({ ...args, cursor: firstCursor })).rejects.toThrow("changed");
   });
 
 });

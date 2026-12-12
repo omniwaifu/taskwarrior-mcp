@@ -20,11 +20,11 @@ export function isActionable(task: ActionableTask, now = Date.now(), includeBloc
 
 export type TaskStatuses = ReadonlyMap<string, string>;
 export function taskStatuses(tasks: { uuid: string; status: string }[]): TaskStatuses {
-  return new Map(tasks.map(task => [task.uuid, task.status]));
+  return new Map(tasks.map(task => [task.uuid.toLowerCase(), task.status]));
 }
 export function unmetDependencies(task: ActionableTask, statuses?: TaskStatuses): string[] {
   return (task.depends ?? []).filter(uuid => {
-    const status = statuses?.get(uuid);
+    const status = statuses?.get(uuid.toLowerCase());
     return status !== "completed" && status !== "deleted";
   });
 }

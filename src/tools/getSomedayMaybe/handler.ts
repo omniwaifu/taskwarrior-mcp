@@ -1,18 +1,12 @@
 import { parseTaskwarriorDate } from "../../utils/dates.js";
 import type { GetSomedayMaybeRequest } from "../../types/task.js";
-import { executeTaskWarriorCommandJson } from "../../utils/taskwarrior.js";
+import { handleListTasks } from "../listTasks/handler.js";
 import { type EnrichedResponse } from "../../utils/mcpResponseFormat.js";
 
 export async function handleGetSomedayMaybe(
   args: GetSomedayMaybeRequest,
 ): Promise<EnrichedResponse> {
-  const commandArgs: string[] = ["status:pending", "+someday"];
-
-  if (args.project) {
-    commandArgs.push(`project:${args.project}`);
-  }
-
-  const tasks = await executeTaskWarriorCommandJson(commandArgs);
+  const tasks = await handleListTasks({ status: "pending", tags: ["someday"], project: args.project });
 
   // Sort by modified date (most recent first) or project
   const sortedTasks = tasks.sort((a, b) => {

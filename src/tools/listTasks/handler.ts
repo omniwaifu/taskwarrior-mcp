@@ -3,6 +3,7 @@ import type {
   TaskWarriorTask,
 } from "../../types/task.js";
 import { executeTaskWarriorCommandJson } from "../../utils/taskwarrior.js";
+import { matchesProject } from "../../utils/actionability.js";
 import { tagFilterArgs } from "../../utils/tags.js";
 
 /**
@@ -43,9 +44,12 @@ export async function handleListTasks(
   if (args.modifiedAfter) {
     filters.push(`modified.after:${args.modifiedAfter}`);
   }
-  if (args.limit) {
-    filters.push(`limit:${args.limit}`);
-  }
 
-  return executeTaskWarriorCommandJson(filters);
+  // Taskwarrior's project and tags.has filters also match prefixes and
+  // substrings. Apply exact membership before counting or limiting matches.
+  const tasks = await executeTaskWarriorCommandJson(filters);
+  const matches = tasks.filter(task =>
+    (!args.project || matchesProject(task, args.project)) &&
+    (!args.tags || args.tags.every(tag => task.tags?.includes(tag))));
+  return args.limit === undefined ? matches : matches.slice(0, args.limit);
 }

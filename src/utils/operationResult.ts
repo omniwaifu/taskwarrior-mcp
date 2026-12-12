@@ -7,7 +7,7 @@ export interface OperationResult {
 }
 
 export class OperationError extends Error {
-  constructor(public readonly code: string, message: string) { super(message); }
+  constructor(public readonly code: string, message: string, public readonly progress?: Record<string, unknown>) { super(message); }
 }
 
 export async function operationResult(toolName: string, operation: () => Promise<unknown>): Promise<OperationResult> {

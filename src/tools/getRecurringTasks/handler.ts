@@ -10,19 +10,13 @@ type RecurringTaskWithStats = TaskWarriorTask & {
   habit_stats: ReturnType<typeof habitStats>;
 };
 
+// Group by the period unit. In ISO durations M means months only before T.
 function normalizeFrequency(recur: string): string {
-  if (recur.includes("day") || recur === "daily") {
-    return "daily";
-  }
-  if (recur.includes("week") || recur === "weekly") {
-    return "weekly";
-  }
-  if (recur.includes("month") || recur === "monthly") {
-    return "monthly";
-  }
-  if (recur.includes("year") || recur === "yearly") {
-    return "yearly";
-  }
+  const value = recur.trim().toLowerCase();
+  if (value === "daily" || value === "weekdays" || /^(?:p?\d+)?d(?:ays?)?$/.test(value)) return "daily";
+  if (["weekly", "biweekly", "fortnight"].includes(value) || /^(?:p?\d+)?w(?:k|ks|eeks?)?$/.test(value)) return "weekly";
+  if (["monthly", "bimonthly", "quarterly", "semiannual"].includes(value) || /^p\d+m$|^(?:\d+)?mo(?:s|nths?)?$/.test(value)) return "monthly";
+  if (["yearly", "annual", "annually"].includes(value) || /^(?:p?\d+)?y(?:r|rs|ears?)?$/.test(value)) return "yearly";
   return "other";
 }
 

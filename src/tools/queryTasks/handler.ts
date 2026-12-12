@@ -1,6 +1,6 @@
 import type { QueryTasksRequest, TaskWarriorTask } from "../../types/task.js";
 import { handleListTasks } from "../listTasks/handler.js";
-import { executeTaskWarriorCommandJson, executeTaskWarriorCommandRaw } from "../../utils/taskwarrior.js";
+import { executeTaskWarriorCommandJson, executeTaskWarriorCommandRaw, READ_OPTIONS } from "../../utils/taskwarrior.js";
 import { taskStatuses, unmetDependencies } from "../../utils/actionability.js";
 import { parseTaskwarriorDate } from "../../utils/dates.js";
 import { paginate } from "../../utils/pagination.js";
@@ -11,13 +11,13 @@ export async function handleQueryTasks(args: QueryTasksRequest) {
   tasks = tasks.filter(task => (!args.context || task.context === args.context)
     && (args.priority === undefined || (task.priority ?? "") === args.priority)
     && (!args.waiting_for || task.waiting_for === args.waiting_for)
-    && (args.parent === undefined || (task.mcp_parent ?? "") === args.parent)
+    && (args.parent === undefined || (task.mcp_parent ?? "").toLowerCase() === args.parent.toLowerCase())
     && (args.active === undefined || !!task.start === args.active)
     && (args.blocked === undefined || (unmetDependencies(task, statuses).length > 0) === args.blocked));
   const sortBy = args.sort_by ?? "urgency";
   const order = args.sort_order ?? (sortBy === "urgency" || sortBy === "priority" ? "desc" : "asc");
   const priorityValues = sortBy === "priority"
-    ? (await executeTaskWarriorCommandRaw(["rc.verbose=nothing", "_get", "rc.uda.priority.values"])).split(",").map(value => value.trim()).filter(Boolean)
+    ? (await executeTaskWarriorCommandRaw([...READ_OPTIONS, "rc.verbose=nothing", "_get", "rc.uda.priority.values"])).split(",").map(value => value.trim()).filter(Boolean)
     : [];
   const value = (task: TaskWarriorTask): string | number | undefined => {
     const field = task[sortBy];

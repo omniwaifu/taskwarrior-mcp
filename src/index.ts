@@ -92,16 +92,16 @@ function registerJsonTool<S extends z.ZodRawShape>(
   server.registerTool<typeof outputSchema, typeof schema>(name, {
     description, inputSchema: schema, outputSchema,
     annotations: { readOnlyHint: readOnlyTools.has(name), destructiveHint: !readOnlyTools.has(name), openWorldHint: false },
-  }, (args) => runTool(() => handler(args)));
+  }, (args, extra) => runTool(() => handler(args), extra.signal));
 }
 
 registerJsonTool("get_server_status", "Check the Node runtime, Taskwarrior executable, and configuration readability without exporting task data or modifying task records. Returns actionable setup diagnostics; it is not a database-integrity check.", inspectEnvironment, {});
 
-registerJsonTool("query_tasks", "Search tasks with stable sorting and cursor pagination. Supports legacy date/project/tag filters plus context, priority, waiting_for, parent, active, and blocked. Returns page.total and page.next_cursor; repeat identical filters for subsequent pages. Changed results invalidate the cursor. Missing sort values are last; UUID breaks ties. Priority defaults to configured highest-first order.", handleQueryTasks, QueryTasksRequestSchema.shape);
-registerJsonTool("get_task_tree", "Read project hierarchy using mcp_parent, separate from recurrence parent. Specify project or root uuid. Returns task nodes with depth, child UUIDs, unresolved dependencies, and completion/actionability counts for returned nodes. depth and max_nodes bound traversal; truncated indicates more nodes, retrievable using a child UUID. Reports cycles and missing parents.", handleGetTaskTree, GetTaskTreeRequestSchema.shape);
+registerJsonTool("query_tasks", "Search tasks with stable sorting and cursor pagination. Projects match exact names and dot-separated descendants. All tags must match exactly. Supports dates plus context, priority, waiting_for, parent, active, and blocked. Returns page.total and page.next_cursor; repeat identical filters for subsequent pages. Changed results invalidate the cursor. Missing sort values are last; UUID breaks ties. Priority defaults to configured highest-first order.", handleQueryTasks, QueryTasksRequestSchema.shape);
+registerJsonTool("get_task_tree", "Read project hierarchy using mcp_parent, separate from recurrence parent. Specify project or root uuid. Returns task nodes with depth, child UUIDs, unresolved dependencies, and completion/actionability counts for returned nodes. Pages respect depth and max_nodes. When truncated, pass metadata.next_cursor as cursor with the same root, project and depth. Reports cycles and missing parents.", handleGetTaskTree, GetTaskTreeRequestSchema.shape);
 
 registerJsonTool("quick_capture", "Capture an unprocessed thought or task in the inbox. Adds the inbox tag; clarify it before treating it as a next action.", handleQuickCapture, QuickCaptureRequestSchema.shape);
-registerJsonTool("process_inbox_item", "Clarify an inbox item as next_action, project, waiting, someday, reference, or delete. Removes inbox and incompatible workflow tags. Waiting requires waiting_for; project requires a project name. Delete permanently marks the item deleted. An optional note is added after classification; errors report partial work.", handleProcessInboxItem, ProcessInboxItemRequestSchema.shape);
+registerJsonTool("process_inbox_item", "Clarify a pending or waiting item as next_action, project, waiting, someday, reference, or delete. Omitted wait preserves native deferral. Removes inbox and incompatible workflow tags. Waiting requires waiting_for; project requires a project name. Delete authorizes noninteractive deletion of an open inbox-tagged task only. Omit note when deleting. An optional note is added after classification; errors report partial work.", handleProcessInboxItem, ProcessInboxItemRequestSchema.shape);
 
 registerJsonTool(
   "mark_task_done",
@@ -112,14 +112,14 @@ registerJsonTool(
 
 registerJsonTool(
   "add_task",
-  "Add a new task with full GTD and habit support. Supports: description (required), due, priority, project, tags, scheduled, wait, until, context, energy, depends, parent (stored as mcp_parent for project hierarchy), annotations, estimated_minutes, waiting_for, follow_up, recur (for habits/recurring tasks). Use tags=['inbox'] for quick capture. For habits: add recur (daily/weekly/monthly) with due date (e.g., recur:'daily', due:'today').",
+  "Add a new task with full GTD and habit support. Supports: description (required), due, priority, project, tags, scheduled, wait, until, context, energy, depends, parent (stored as mcp_parent for project hierarchy), annotations, estimated_minutes, waiting_for, follow_up, recur (for habits/recurring tasks). Use tags=['inbox'] for quick capture. On partial failure, inspect data.created_uuid and data.completed_annotations before retrying. For habits: add recur (daily/weekly/monthly) with due date (e.g., recur:'daily', due:'today').",
   (args) => handleAddTask(args),
   AddTaskRequestSchema.shape,
 );
 
 registerJsonTool(
   "list_tasks",
-  "[Raw Query] Get a list of tasks as JSON objects based on flexible filters (status, project, tags, dates, limit, etc.). Returns raw task array without analysis. For actionable recommendations with insights and context groupings, use get_next_actions instead.",
+  "[Raw Query] Get a list of tasks as JSON objects based on flexible filters (status, project, tags, dates, limit, etc.). Projects include dot-separated subprojects. All tags must match exactly. Limit applies after filtering. For actionable recommendations with insights and context groupings, use get_next_actions instead.",
   (args) => handleListTasks(args),
   ListTasksRequestSchema.shape,
 );
@@ -133,7 +133,7 @@ registerJsonTool(
 
 registerJsonTool(
   "modify_task",
-  "Modify any task attributes by UUID. Supports: description, status, due, priority, project, addTags, removeTags, scheduled, wait, until, context, energy, addDepends, removeDepends, parent, recur, estimated_minutes, waiting_for, follow_up. Empty strings clear optional text/date fields, priority and parent; null clears estimated_minutes. Use this for scheduling (scheduled), deferring (wait), deadlines (due), contexts (context), and setting up recurring patterns (recur).",
+  "Modify any task attributes by UUID. Supports: description, status, due, priority, project, addTags, removeTags, scheduled, wait, until, context, energy, addDepends, removeDepends, parent, recur, estimated_minutes, waiting_for, follow_up. Empty strings clear optional text/date fields, priority and parent; null clears estimated_minutes. Waiting requires a future wait. Recurring requires due and recur. To resume a deferred task, explicitly clear wait. Send at least one change.",
   (args) => modifyTaskHandler(args),
   ModifyTaskRequestSchema.shape,
 );
@@ -189,7 +189,7 @@ registerJsonTool(
 
 registerJsonTool(
   "get_next_actions",
-  "[GTD Decision] Get actionable next actions - answers 'What should I do NOW?'. Returns enriched analysis (not just filtered tasks) with actionability insights, AI recommendations, context groupings, and metadata. Supports context, project, energy, time_available or max_minutes, limit (default 50, max 200), and cursor. Excludes inbox, reference, someday, project roots, delegation, future dates and unresolved dependencies by default. Time filters exclude unknown estimates unless include_unestimated is true. Don't use list_tasks for decision-making - this tool is designed for that.",
+  "[GTD Decision] Get actionable next actions - answers 'What should I do NOW?'. Returns enriched analysis (not just filtered tasks) with actionability insights, AI recommendations, context groupings, and metadata. Supports context, project, energy, time_available or max_minutes, limit (default 50, max 200), and cursor. Excludes inbox, reference, someday, project roots, delegation, future dates and unresolved dependencies by default. include_blocked adds blocked results without counting or recommending them as ready. Time filters exclude unknown estimates unless include_unestimated is true. Don't use list_tasks for decision-making - this tool is designed for that.",
   (args) => handleGetNextActions(args),
   GetNextActionsRequestSchema.shape,
 );
@@ -238,7 +238,7 @@ registerJsonTool(
 
 registerJsonTool(
   "batch_modify_tasks",
-  "[Bulk Operation] Modify multiple tasks at once with the same set of modifications. Efficient for bulk operations like rescheduling, retagging, or changing priorities.",
+  "[Bulk Operation] Modify multiple tasks at once with the same set of modifications. Use nonempty modify_task fields without uuid. Unknown fields are rejected. Waiting requires a future wait and recurring requires due and recur.",
   (args) => handleBatchModifyTasks(args),
   BatchModifyTasksRequestSchema.shape,
 );
@@ -269,6 +269,9 @@ async function main() {
     return;
   }
   const transport = new StdioServerTransport(process.stdin, process.stdout, { maxBufferSize: 1024 * 1024 });
+  // The SDK aborts outstanding requests on transport close. Stdin EOF alone
+  // otherwise leaves queued writes running after the client disconnects.
+  process.stdin.once("end", () => { void transport.close(); });
   await server.connect(transport);
   console.error("MCP TaskWarrior Server running on stdio");
 }

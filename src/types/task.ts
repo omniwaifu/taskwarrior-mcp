@@ -68,12 +68,12 @@ export const PagingFields = {
 };
 
 // Request schemas for tool inputs
+const RequestUuid = z.guid().toLowerCase();
+const ProjectName = z.string().trim().regex(/^[\p{L}\p{N}\p{M} ._-]+$/u);
+const NonBlank = z.string().regex(/\S/, "A non-blank value is required.").refine(value => !value.includes("\0"), "Null bytes are not allowed.");
 
 export const ListPendingTasksRequestSchema = z.object({
-  project: z
-    .string()
-    .regex(/^[\p{L}\p{N}\p{M} ._-]+$/u)
-    .optional(),
+  project: ProjectName.optional(),
   tags: z.array(z.string().regex(/^[\p{L}\p{N}\p{M}_-]+$/u)).max(INPUT_ARRAY_LIMITS.tags).optional(),
 });
 export type ListPendingTasksRequest = z.infer<
@@ -84,10 +84,7 @@ export const ListTasksRequestSchema = z.object({
   status: z
     .enum(["pending", "completed", "deleted", "waiting", "recurring"])
     .optional(),
-  project: z
-    .string()
-    .regex(/^[\p{L}\p{N}\p{M} ._-]+$/u)
-    .optional(),
+  project: ProjectName.optional(),
   tags: z.array(z.string().regex(/^[\p{L}\p{N}\p{M}_-]+$/u)).max(INPUT_ARRAY_LIMITS.tags).optional(),
   descriptionContains: z.string().optional(), // For description.contains filter
   dueBefore: z.string().optional(),
@@ -102,19 +99,16 @@ export const ListTasksRequestSchema = z.object({
 export type ListTasksRequest = z.infer<typeof ListTasksRequestSchema>;
 
 export const MarkTaskDoneRequestSchema = z.object({
-  uuid: z.guid(),
+  uuid: RequestUuid,
 });
 export type MarkTaskDoneRequest = z.infer<typeof MarkTaskDoneRequestSchema>;
 
 export const AddTaskRequestSchema = z.object({
   ...PlanningFields,
-  description: z.string(),
+  description: NonBlank,
   due: z.string().optional(),
   priority: z.string().regex(/^[\p{L}\p{N}_-]+$/u).optional(),
-  project: z
-    .string()
-    .regex(/^[\p{L}\p{N}\p{M} ._-]+$/u)
-    .optional(),
+  project: ProjectName.optional(),
   tags: z.array(z.string().regex(/^[\p{L}\p{N}\p{M}_-]+$/u)).max(INPUT_ARRAY_LIMITS.tags).optional(),
   // GTD fields
   scheduled: z.string().optional(),
@@ -122,9 +116,9 @@ export const AddTaskRequestSchema = z.object({
   until: z.string().optional(),
   context: z.string().optional(),
   energy: z.string().optional(),
-  depends: z.array(z.guid()).max(INPUT_ARRAY_LIMITS.dependencies).optional(),
-  parent: z.guid().optional(),
-  annotations: z.array(z.string()).max(INPUT_ARRAY_LIMITS.annotations).optional(), // Array of annotation strings
+  depends: z.array(RequestUuid).max(INPUT_ARRAY_LIMITS.dependencies).optional(),
+  parent: RequestUuid.optional(),
+  annotations: z.array(NonBlank).max(INPUT_ARRAY_LIMITS.annotations).optional(), // Array of annotation strings
   // Recurring/Habit fields
   recur: z.string().optional(), // Recurrence pattern (daily, weekly, monthly, etc.)
 });
@@ -132,23 +126,20 @@ export type AddTaskRequest = z.infer<typeof AddTaskRequestSchema>;
 
 // Schemas for new tools to be implemented will go here, e.g.:
 export const GetTaskDetailsRequestSchema = z.object({
-  uuid: z.guid(),
+  uuid: RequestUuid,
 });
 export type GetTaskDetailsRequest = z.infer<typeof GetTaskDetailsRequestSchema>;
 
-export const ModifyTaskRequestSchema = z.object({
+export const ModifyTaskRequestSchema = z.strictObject({
   ...PlanningFields,
-  uuid: z.guid(),
-  description: z.string().optional(),
+  uuid: RequestUuid,
+  description: NonBlank.optional(),
   status: z
     .enum(["pending", "completed", "deleted", "waiting", "recurring"])
     .optional(),
   due: z.string().optional(),
   priority: z.string().regex(/^[\p{L}\p{N}_-]*$/u).optional(),
-  project: z
-    .string()
-    .regex(/^[\p{L}\p{N}\p{M} ._-]*$/u) // Allow empty string for removal
-    .optional(),
+  project: z.union([ProjectName, z.literal("")]).optional(),
   addTags: z.array(z.string().regex(/^[\p{L}\p{N}\p{M}_-]+$/u)).max(INPUT_ARRAY_LIMITS.tags).optional(),
   removeTags: z.array(z.string().regex(/^[\p{L}\p{N}\p{M}_-]+$/u)).max(INPUT_ARRAY_LIMITS.tags).optional(),
   // GTD fields
@@ -157,39 +148,39 @@ export const ModifyTaskRequestSchema = z.object({
   until: z.string().optional(),
   context: z.string().optional(),
   energy: z.string().optional(),
-  addDepends: z.array(z.guid()).max(INPUT_ARRAY_LIMITS.dependencies).optional(),
-  removeDepends: z.array(z.guid()).max(INPUT_ARRAY_LIMITS.dependencies).optional(),
-  parent: z.union([z.guid(), z.literal("")]).optional(),
+  addDepends: z.array(RequestUuid).max(INPUT_ARRAY_LIMITS.dependencies).optional(),
+  removeDepends: z.array(RequestUuid).max(INPUT_ARRAY_LIMITS.dependencies).optional(),
+  parent: z.union([RequestUuid, z.literal("")]).optional(),
   // Recurring/Habit fields
   recur: z.string().optional(), // Recurrence pattern (daily, weekly, monthly, etc.)
 });
 export type ModifyTaskRequest = z.infer<typeof ModifyTaskRequestSchema>;
 
 export const StartTaskRequestSchema = z.object({
-  uuid: z.guid(),
+  uuid: RequestUuid,
 });
 export type StartTaskRequest = z.infer<typeof StartTaskRequestSchema>;
 
 export const StopTaskRequestSchema = z.object({
-  uuid: z.guid(),
+  uuid: RequestUuid,
 });
 export type StopTaskRequest = z.infer<typeof StopTaskRequestSchema>;
 
 export const DeleteTaskRequestSchema = z.object({
-  uuid: z.guid(),
+  uuid: RequestUuid,
   skipConfirmation: z.boolean().optional(),
 });
 export type DeleteTaskRequest = z.infer<typeof DeleteTaskRequestSchema>;
 
 export const AddAnnotationRequestSchema = z.object({
-  uuid: z.guid(),
-  annotation: z.string(),
+  uuid: RequestUuid,
+  annotation: NonBlank,
 });
 export type AddAnnotationRequest = z.infer<typeof AddAnnotationRequestSchema>;
 
 export const RemoveAnnotationRequestSchema = z.object({
-  uuid: z.guid(),
-  annotation: z.string(), // Exact text of the annotation to remove
+  uuid: RequestUuid,
+  annotation: NonBlank, // Exact text of the annotation to remove
 });
 export type RemoveAnnotationRequest = z.infer<
   typeof RemoveAnnotationRequestSchema
@@ -203,7 +194,7 @@ export type AddAnnotationResponse = z.infer<typeof AddAnnotationResponseSchema>;
 
 export const DeleteTaskResponseSchema = z.object({
   message: z.string(),
-  deletedUuid: z.guid(),
+  deletedUuid: RequestUuid,
 });
 export type DeleteTaskResponse = z.infer<typeof DeleteTaskResponseSchema>;
 
@@ -215,14 +206,14 @@ export type DeleteTaskResponse = z.infer<typeof DeleteTaskResponseSchema>;
 
 // Capture tools
 export const QuickCaptureRequestSchema = z.object({
-  description: z.string(),
+  description: NonBlank,
 });
 export type QuickCaptureRequest = z.infer<typeof QuickCaptureRequestSchema>;
 
 // Query tools
 export const GetNextActionsRequestSchema = z.object({
   ...PagingFields,
-  project: z.string().regex(/^[\p{L}\p{N}\p{M} ._-]+$/u).optional(),
+  project: ProjectName.optional(),
   max_minutes: z.number().int().nonnegative().optional(),
   include_unestimated: z.boolean().optional(),
   context: z.string().optional(), // Filter by @context
@@ -234,59 +225,60 @@ export type GetNextActionsRequest = z.infer<typeof GetNextActionsRequestSchema>;
 
 export const GetWaitingForRequestSchema = z.object({
   waiting_for: z.string().optional(),
-  project: z.string().regex(/^[\p{L}\p{N}\p{M} ._-]+$/u).optional(),
+  project: ProjectName.optional(),
   follow_up_due: z.boolean().optional(),
   group_by: z.enum(["blocker", "date", "project"]).optional().default("blocker"),
 });
 export type GetWaitingForRequest = z.infer<typeof GetWaitingForRequestSchema>;
 
 export const GetBlockedTasksRequestSchema = z.object({
-  project: z.string().regex(/^[\p{L}\p{N}\p{M} ._-]+$/u).optional(),
+  project: ProjectName.optional(),
   include_waiting: z.boolean().optional().default(false),
 });
 export type GetBlockedTasksRequest = z.infer<typeof GetBlockedTasksRequestSchema>;
 
 export const GetTaskTreeRequestSchema = z.object({
+  cursor: PagingFields.cursor,
   max_nodes: z.number().int().min(1).max(500).optional(),
-  project: z.string().regex(/^[\p{L}\p{N}\p{M} ._-]+$/u).optional(),
-  uuid: z.guid().optional(), // Root task UUID
+  project: ProjectName.optional(),
+  uuid: RequestUuid.optional(), // Root task UUID
   depth: z.number().int().min(0).max(100).optional(), // Max depth to traverse
 });
 export type GetTaskTreeRequest = z.infer<typeof GetTaskTreeRequestSchema>;
 
 export const GetProjectStatusRequestSchema = z.object({
-  project: z.string().regex(/^[\p{L}\p{N}\p{M} ._-]+$/u),
+  project: ProjectName,
 });
 export type GetProjectStatusRequest = z.infer<typeof GetProjectStatusRequestSchema>;
 
 // Organize tools
 export const AddDependencyRequestSchema = z.object({
-  task_uuid: z.guid(), // Task that depends on another
-  depends_on_uuid: z.guid(), // Task that must be completed first
+  task_uuid: RequestUuid, // Task that depends on another
+  depends_on_uuid: RequestUuid, // Task that must be completed first
 });
 export type AddDependencyRequest = z.infer<typeof AddDependencyRequestSchema>;
 
 export const RemoveDependencyRequestSchema = z.object({
-  task_uuid: z.guid(),
-  depends_on_uuid: z.guid(),
+  task_uuid: RequestUuid,
+  depends_on_uuid: RequestUuid,
 });
 export type RemoveDependencyRequest = z.infer<typeof RemoveDependencyRequestSchema>;
 
 export const SetContextRequestSchema = z.object({
-  uuid: z.guid(),
+  uuid: RequestUuid,
   context: z.string(), // @home, @work, @phone, etc.
 });
 export type SetContextRequest = z.infer<typeof SetContextRequestSchema>;
 
 export const CreateProjectTreeRequestSchema = z.object({
-  project_name: z.string().regex(/^[\p{L}\p{N}\p{M} ._-]+$/u),
-  project_description: z.string(),
-  tasks: z.array(z.object({
+  project_name: ProjectName,
+  project_description: NonBlank,
+  tasks: z.array(z.strictObject({
     ...PlanningFields,
     due: z.string().optional(),
     scheduled: z.string().optional(),
     energy: z.string().optional(),
-    description: z.string(),
+    description: NonBlank,
     depends_on_indices: z.array(z.number().int()).max(INPUT_ARRAY_LIMITS.projectDependencies).optional(), // Indices in tasks array
     priority: z.string().regex(/^[\p{L}\p{N}_-]+$/u).optional(),
     tags: z.array(z.string().regex(/^[\p{L}\p{N}\p{M}_-]+$/u)).max(INPUT_ARRAY_LIMITS.tags).optional(),
@@ -297,20 +289,20 @@ export type CreateProjectTreeRequest = z.infer<typeof CreateProjectTreeRequestSc
 
 // Time management tools
 export const ScheduleTaskRequestSchema = z.object({
-  uuid: z.guid(),
+  uuid: RequestUuid,
   scheduled: z.string(), // Date when task should be started
 });
 export type ScheduleTaskRequest = z.infer<typeof ScheduleTaskRequestSchema>;
 
 export const DeferTaskRequestSchema = z.object({
-  uuid: z.guid(),
+  uuid: RequestUuid,
   wait: z.string(), // Date to wait until
   reason: z.string().optional(), // Why deferred (added as annotation)
 });
 export type DeferTaskRequest = z.infer<typeof DeferTaskRequestSchema>;
 
 export const SetDeadlineRequestSchema = z.object({
-  uuid: z.guid(),
+  uuid: RequestUuid,
   due: z.string(),
 });
 export type SetDeadlineRequest = z.infer<typeof SetDeadlineRequestSchema>;
@@ -319,20 +311,20 @@ export type SetDeadlineRequest = z.infer<typeof SetDeadlineRequestSchema>;
 export const ProcessInboxItemRequestSchema = z.object({
   ...PlanningFields,
   description: z.string().trim().min(1).optional(),
-  uuid: z.guid(),
+  uuid: RequestUuid,
   action: z.enum(["next_action", "project", "waiting", "someday", "delete", "reference"]),
-  project: z.string().regex(/^[\p{L}\p{N}\p{M} ._-]+$/u).optional(),
+  project: ProjectName.optional(),
   context: z.string().optional(),
   priority: z.string().regex(/^[\p{L}\p{N}_-]+$/u).optional(),
   due: z.string().optional(),
   scheduled: z.string().optional(),
   wait: z.string().optional(),
-  note: z.string().optional(), // Additional annotation
+  note: NonBlank.optional(), // Additional annotation
 });
 export type ProcessInboxItemRequest = z.infer<typeof ProcessInboxItemRequestSchema>;
 
 export const ClarifyTaskRequestSchema = z.object({
-  uuid: z.guid(),
+  uuid: RequestUuid,
   next_action: z.string(), // Clear, concrete next action
   context: z.string().optional(),
   energy: z.string().optional(),
@@ -351,14 +343,18 @@ export const WeeklyReviewRequestSchema = z.object({
 export type WeeklyReviewRequest = z.infer<typeof WeeklyReviewRequestSchema>;
 
 // Phase 3: Batch and advanced tools
+export function hasModifications(changes: Omit<ModifyTaskRequest, "uuid">): boolean {
+  return Object.values(changes).some(value => value !== undefined && (!Array.isArray(value) || value.length > 0));
+}
+
 export const BatchModifyTasksRequestSchema = z.object({
-  uuids: z.array(z.guid()).max(INPUT_ARRAY_LIMITS.batchTasks),
-  modifications: ModifyTaskRequestSchema.omit({ uuid: true }),
+  uuids: z.array(RequestUuid).max(INPUT_ARRAY_LIMITS.batchTasks),
+  modifications: ModifyTaskRequestSchema.omit({ uuid: true }).refine(hasModifications, "Supply at least one modification."),
 });
 export type BatchModifyTasksRequest = z.infer<typeof BatchModifyTasksRequestSchema>;
 
 export const GetSomedayMaybeRequestSchema = z.object({
-  project: z.string().regex(/^[\p{L}\p{N}\p{M} ._-]+$/u).optional(),
+  project: ProjectName.optional(),
   limit: z.number().int().positive().optional(),
 });
 export type GetSomedayMaybeRequest = z.infer<typeof GetSomedayMaybeRequestSchema>;
@@ -393,7 +389,7 @@ export const QueryTasksRequestSchema = ListTasksRequestSchema.extend({
   context: z.string().optional(),
   priority: z.string().optional(),
   waiting_for: z.string().optional(),
-  parent: z.union([z.guid(), z.literal("")]).optional(),
+  parent: z.union([RequestUuid, z.literal("")]).optional(),
   active: z.boolean().optional(),
   blocked: z.boolean().optional(),
   sort_by: z.enum(["urgency", "due", "entry", "modified", "description", "project", "priority"]).optional(),

@@ -20,10 +20,10 @@ const cases: [string, z.ZodType, number, unknown, (items: unknown[]) => unknown]
     (items: unknown[]) => ({ uuid, [key]: items }),
   ] as [string, z.ZodType, number, unknown, (items: unknown[]) => unknown]),
   ["batch UUIDs", schemas.BatchModifyTasksRequestSchema, limits.batchTasks, uuid,
-    items => ({ uuids: items, modifications: {} })],
+    items => ({ uuids: items, modifications: { priority: "H" } })],
   ...(["addTags", "removeTags"] as const).map(key => [
     `batch ${key}`, schemas.BatchModifyTasksRequestSchema, limits.tags, "tag",
-    (items: unknown[]) => ({ uuids: [uuid], modifications: { [key]: items } }),
+    (items: unknown[]) => ({ uuids: [uuid], modifications: { priority: "H", [key]: items } }),
   ] as [string, z.ZodType, number, unknown, (items: unknown[]) => unknown]),
   ["project tasks", schemas.CreateProjectTreeRequestSchema, limits.projectTasks,
     { description: "child" }, items => ({ project_name: "test", project_description: "root", tasks: items })],

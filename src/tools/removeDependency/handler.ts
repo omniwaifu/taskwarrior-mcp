@@ -14,15 +14,17 @@ export async function handleRemoveDependency(
   // Get current task to check dependencies
   const task = await getTaskByUuid(args.task_uuid);
 
-  if (!task.depends || !task.depends.includes(args.depends_on_uuid)) {
+  const dependency = args.depends_on_uuid.toLowerCase();
+  const current = (task.depends ?? []).map(id => id.toLowerCase());
+  if (!current.includes(dependency)) {
     throw new Error(`Task ${args.task_uuid} does not depend on ${args.depends_on_uuid}`);
   }
 
   // Remove the specific dependency
   // We need to set depends to all current dependencies except the one being removed
-  const newDepends = task.depends.filter(uuid => uuid !== args.depends_on_uuid);
+  const newDepends = current.filter(uuid => uuid !== dependency);
 
-  await setTaskDependencies(args.task_uuid, newDepends);
+  await setTaskDependencies(task.uuid, newDepends);
 
   return await getTaskByUuid(args.task_uuid);
 

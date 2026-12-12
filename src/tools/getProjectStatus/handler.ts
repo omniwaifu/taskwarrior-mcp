@@ -11,6 +11,13 @@ export async function handleGetProjectStatus(
   const statuses = taskStatuses(database);
   const allProjectTasks = database.filter(task => matchesProject(task, args.project));
 
+  if (!allProjectTasks.length) {
+    return {
+      tasks: [],
+      metadata: { total: 0, actionable: 0, blocked: 0, completed: 0 },
+      insights: { summary: `No tasks found for project ${args.project}.`, recommendations: [] },
+    };
+  }
   const pendingTasks = allProjectTasks.filter(t => t.status === 'pending');
   const completedTasks = allProjectTasks.filter(t => t.status === 'completed');
 
@@ -39,7 +46,7 @@ export async function handleGetProjectStatus(
 
   const daysSinceActivity = lastActivity
     ? Math.floor((Date.now() - lastActivity.getTime()) / (1000 * 60 * 60 * 24))
-    : 999;
+    : undefined;
 
   const relevantTasks = allProjectTasks.filter(task => task.status !== "deleted" && task.status !== "recurring" && !task.tags?.includes("project_root"));
   const completionPct = relevantTasks.length > 0
@@ -50,9 +57,9 @@ export async function handleGetProjectStatus(
 
   const recommendations: string[] = [];
   if (nextActions.length === 0 && pendingTasks.length > 0) {
-    recommendations.push("⚠️ No next actions! All tasks are blocked or waiting.");
+    recommendations.push("⚠️ No next actions. Review the remaining project tasks.");
   }
-  if (daysSinceActivity > 7) {
+  if (daysSinceActivity !== undefined && daysSinceActivity >= 7) {
     recommendations.push(`⚠️ Stale project: ${daysSinceActivity} days since last activity`);
   }
   if (nextActions.length > 0) {

@@ -42,7 +42,7 @@ describe("habit history", () => {
 
 test("completed dependencies no longer block actionability", () => {
   const completed = task({ status: "completed" });
-  const dependent = task({ depends: [completed.uuid] });
+  const dependent = task({ depends: [completed.uuid.toUpperCase()] });
   expect(isActionable(dependent, Date.now(), false, taskStatuses([completed, dependent]))).toBe(true);
   expect(isActionable(dependent, Date.now(), false, taskStatuses([dependent]))).toBe(false);
 });
@@ -80,4 +80,20 @@ test("pagination rejects same-second edits but tolerates changing urgency when o
   expect(paginate([{ ...tasks[0], urgency: 3 }, tasks[1]], { cursor }, {}).items).toEqual([tasks[1]]);
   expect(() => paginate([{ ...tasks[0], description: "edited" }, tasks[1]], { cursor }, {})).toThrow("changed");
   expect(() => paginate(tasks, { cursor: "invalid" }, {})).toThrow("Invalid cursor");
+});
+
+test("an aborted queued handler never starts and the next request still runs", async () => {
+  const controller = new AbortController();
+  const started: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const first = runTool(() => gate);
+  const cancelled = runTool(async () => { started.push("cancelled"); }, controller.signal);
+  const last = runTool(async () => { started.push("last"); });
+  controller.abort();
+  release();
+  await first;
+  expect((await cancelled).structuredContent).toMatchObject({ status: "error", error: { code: "CANCELLED" } });
+  expect((await last).isError).toBeUndefined();
+  expect(started).toEqual(["last"]);
 });

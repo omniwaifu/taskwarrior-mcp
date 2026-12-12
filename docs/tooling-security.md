@@ -1,7 +1,9 @@
 # Tooling advisory remediation
 
-The full dependency audit is clean as of November 9, 2026. No advisories are
-ignored and the CI audit job still checks the entire dependency graph.
+The December 2026 lockfile updates resolve cross-spawn 7.1.1, minimatch
+11.0.10, Hono 4.13.19 and @hono/node-server 2.1.8. The offline tests check
+minimum versions for all locked copies. CI runs a full `bun audit` without
+advisory suppressions.
 
 ## MCPB packaging
 
@@ -30,12 +32,12 @@ and entry ordering make repeated builds from identical files reproducible.
 Removing the CLI also removes its Inquirer/external-editor/tmp and node-forge
 chains, so their obsolete overrides and temporary-editor tests were removed.
 
-## minimatch 11 compatibility exception
+## Original minimatch 11 migration
 
 [GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249)
-is fixed in minimatch 11.0.1. Current ESLint and TypeScript ESLint ranges still
-request major 10. The exact override is intentional, rather than an unattended
-major update. Major 11 removes `makeRe` and `AST` and changes internal matcher
+was fixed in minimatch 11.0.1. ESLint and TypeScript ESLint requested major 10
+at migration time. The current locked consumers accept major 11.
+Major 11 removes `makeRe` and `AST` and changes internal matcher
 representation. Source review found the installed consumers use `Minimatch`,
 `match`, `pattern`, and the `minimatch` function, not the removed APIs.
 

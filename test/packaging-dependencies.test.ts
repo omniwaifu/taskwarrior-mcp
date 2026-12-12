@@ -3,6 +3,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { zipSync, unzipSync } from "fflate";
+import { parseConfigFileTextToJson } from "typescript";
 import { validateManifest, readBundleDirectory, packBundle, inspectBundle } from "../scripts/mcpb.mjs";
 
 let root: string;
@@ -64,4 +65,26 @@ test("archive inspection rejects traversal and oversized compressed payloads wit
   expect(() => inspectBundle(path)).toThrow("Unexpected");
   writeFileSync(path, zipSync({ "server/index.js": new Uint8Array(21 * 1024 * 1024) }));
   expect(() => inspectBundle(path)).toThrow("size limit");
+});
+
+test("all locked copies stay above the audited dependency floors", () => {
+  // bun.lock permits trailing commas. Bun 1.3.5 lacks Bun.JSONC.
+  const { config: lock, error } = parseConfigFileTextToJson("bun.lock", readFileSync(new URL("../bun.lock", import.meta.url), "utf8"));
+  expect(error).toBeUndefined();
+  const floors = {
+    "@hono/node-server": "2.1.6",
+    "cross-spawn": "7.1.1",
+    hono: "4.13.16",
+    minimatch: "11.0.8",
+  };
+  // Check resolved versions including nested copies. CI additionally runs
+  // bun audit to catch advisories published after these regressions.
+  for (const [name, floor] of Object.entries(floors)) {
+    const prefix = name + "@";
+    const resolutions = Object.values(lock.packages as Record<string, string[]>).map(entry => entry[0]).filter(id => id.startsWith(prefix));
+    expect(resolutions.length).toBeGreaterThan(0);
+    for (const resolution of resolutions) {
+      expect(Bun.semver.satisfies(resolution.slice(prefix.length), ">=" + floor), resolution).toBe(true);
+    }
+  }
 });

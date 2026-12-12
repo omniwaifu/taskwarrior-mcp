@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -10,7 +10,12 @@ const hasTask = spawnSync("task", ["--version"], { stdio: "ignore" }).status ===
 
 // Run against source under Bun in the usual suite; the same test also runs
 // against the shipped Node bundle with MCP_TEST_COMMAND/MCP_TEST_ENTRY.
-(hasTask ? test : test.skip)("stdio schemas advertise bounds and validation precedes Taskwarrior writes", async () => {
+const integration = hasTask ? test : test.skip;
+
+async function withServer(
+  run: (client: Client, env: Record<string, string>, directory: string) => Promise<void>,
+  taskShim?: string,
+) {
   const directory = mkdtempSync(join(tmpdir(), "mcp-zod4-"));
   const taskrc = join(directory, "taskrc");
   mkdirSync(join(directory, "data"));
@@ -19,6 +24,10 @@ const hasTask = spawnSync("task", ["--version"], { stdio: "ignore" }).status ===
   env.TASKRC = taskrc;
   env.TASKDATA = join(directory, "data");
   env.TASK_BIN = "task";
+  if (taskShim) {
+    env.TASK_BIN = join(directory, "task-shim");
+    writeFileSync(env.TASK_BIN, taskShim, { mode: 0o755 });
+  }
   const transport = new StdioClientTransport({
     command: process.env.MCP_TEST_COMMAND ?? process.execPath,
     args: [resolve(process.env.MCP_TEST_ENTRY ?? "src/index.ts")],
@@ -30,6 +39,18 @@ const hasTask = spawnSync("task", ["--version"], { stdio: "ignore" }).status ===
   const client = new Client({ name: "zod-compatibility-test", version: "1.0.0" });
   try {
     await client.connect(transport);
+    await run(client, env, directory);
+  } catch (error) {
+    console.error(diagnostics);
+    throw error;
+  } finally {
+    await client.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+integration("stdio schemas advertise bounds and validation precedes Taskwarrior writes", () =>
+  withServer(async (client, env) => {
     const { tools } = await client.listTools();
     expect(tools).toHaveLength(27);
     const schema = (name: string) => tools.find(tool => tool.name === name)!.inputSchema;
@@ -58,10 +79,18 @@ const hasTask = spawnSync("task", ["--version"], { stdio: "ignore" }).status ===
     expect(untouched.status).toBe(0);
     expect(JSON.parse(untouched.stdout)).toEqual([]);
 
+    const mutations = new Set([
+      "add_task", "modify_task", "batch_modify_tasks", "create_project_tree", "quick_capture",
+      "process_inbox_item", "delete_task", "add_annotation", "remove_annotation", "mark_task_done",
+      "start_task", "stop_task", "add_dependency", "remove_dependency",
+    ]);
     for (const tool of tools) {
       expect(tool.outputSchema?.properties?.status).toBeDefined();
-      expect(tool.annotations?.readOnlyHint).toBeDefined();
+      expect(tool.annotations?.readOnlyHint).toBe(!mutations.has(tool.name));
+      expect(tool.annotations?.destructiveHint).toBe(mutations.has(tool.name));
     }
+    expect(schema("batch_modify_tasks").properties?.modifications).toMatchObject({ additionalProperties: false });
+    expect(schema("create_project_tree").properties?.tasks).toMatchObject({ items: { additionalProperties: false } });
     const added = await client.callTool({ name: "add_task", arguments: { description: "disposable MCP test", tags: ["inbox"] } });
     expect(added.isError).not.toBe(true);
     expect(added.structuredContent).toMatchObject({ status: "success", data: { description: "disposable MCP test" } });
@@ -100,12 +129,117 @@ const hasTask = spawnSync("task", ["--version"], { stdio: "ignore" }).status ===
     expect(deleted.isError).not.toBe(true);
     const afterDelete = spawnSync("task", [tasks[0].uuid, "export"], { env, encoding: "utf8" });
     expect(JSON.parse(afterDelete.stdout)[0].status).toBe("deleted");
+  }), 15000);
 
-  } catch (error) {
-    console.error(diagnostics);
-    throw error;
-  } finally {
-    await client.close();
-    rmSync(directory, { recursive: true, force: true });
-  }
-}, 15000);
+integration("invalid nested edits, empty modifications and blank inputs fail before writing", () =>
+  withServer(async (client, env) => {
+    const seed = await client.callTool({ name: "quick_capture", arguments: { description: "Canary" } });
+    const { uuid } = seed.structuredContent!.data as { uuid: string };
+    const invalid = [
+      { name: "batch_modify_tasks", arguments: { uuids: [uuid], modifications: { add_tags: ["next"], priority: "H" } } },
+      { name: "batch_modify_tasks", arguments: { uuids: [uuid], modifications: {} } },
+      { name: "batch_modify_tasks", arguments: { uuids: [uuid], modifications: { removeDepends: [] } } },
+      { name: "modify_task", arguments: { uuid } },
+      { name: "create_project_tree", arguments: { project_name: "Test", project_description: "Root",
+        tasks: [{ description: "A" }, { description: "B", depends_on: [0] }] } },
+      { name: "process_inbox_item", arguments: { uuid, action: "project", project: "   " } },
+      { name: "add_task", arguments: { description: "No partial writes", annotations: ["ok", ""] } },
+    ];
+    for (const request of invalid) expect((await client.callTool(request)).isError).toBe(true);
+    const tasks = JSON.parse(spawnSync("task", ["export"], { env, encoding: "utf8" }).stdout);
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]).toMatchObject({ uuid, description: "Canary", tags: ["inbox"] });
+    expect(tasks[0].priority).toBeUndefined();
+  }), 15000);
+
+integration("a failed follow-up exposes persisted progress in structuredContent", () =>
+  withServer(async (client, env) => {
+    const result = await client.callTool({ name: "add_task", arguments: {
+      description: "Keep", annotations: ["first", "simulate-failure", "never"],
+    } });
+    expect(result.isError).toBe(true);
+    const persisted = JSON.parse(spawnSync("task", ["export"], { env, encoding: "utf8" }).stdout);
+    expect(persisted).toHaveLength(1);
+    expect(persisted[0].annotations.map(note => note.description)).toEqual(["first"]);
+    expect(result.structuredContent).toMatchObject({
+      status: "error", error: { code: "TASK_PARTIALLY_CREATED" },
+      data: { created_uuid: persisted[0].uuid, completed_annotations: 1, failed_step: "annotation", failed_annotation_index: 1 },
+    });
+  }, `#!/bin/sh
+for arg do
+  if [ "$arg" = simulate-failure ]; then echo "Annotation rejected" >&2; exit 1; fi
+done
+exec task "$@"
+`), 15000);
+
+integration("MCP cancellation stops queued deletion and further project writes", () =>
+  withServer(async (client, env, directory) => {
+    const added = await client.callTool({ name: "add_task", arguments: { description: "Keep me" } });
+    const { uuid } = added.structuredContent!.data as { uuid: string };
+    const project = new AbortController();
+    const deletion = new AbortController();
+    const first = client.callTool({ name: "create_project_tree", arguments: {
+      project_name: "Test", project_description: "Gate", tasks: [{ description: "Do not start" }],
+    } }, undefined, { signal: project.signal });
+    try {
+      // The test wrapper pauses after creating the root. No wall-clock race
+      // between a fast Taskwarrior command and a cancellation notification.
+      const deadline = Date.now() + 5000;
+      while (!existsSync(join(directory, "started")) && Date.now() < deadline) await Bun.sleep(10);
+      expect(existsSync(join(directory, "started"))).toBe(true);
+      const second = client.callTool({ name: "delete_task", arguments: { uuid, skipConfirmation: true } },
+        undefined, { signal: deletion.signal });
+      await client.ping();
+      deletion.abort(new Error("cancel delete"));
+      project.abort(new Error("cancel project"));
+      const outcomes = await Promise.allSettled([first, second]);
+      expect(outcomes.map(outcome => outcome.status)).toEqual(["rejected", "rejected"]);
+      await client.ping();
+    } finally {
+      writeFileSync(join(directory, "release"), "");
+    }
+    const listed = await client.callTool({ name: "list_tasks", arguments: {} });
+    expect(listed.isError).not.toBe(true);
+    const tasks = JSON.parse(spawnSync("task", ["export"], { env, encoding: "utf8" }).stdout);
+    expect(tasks.map(task => task.description).sort()).toEqual(["Gate", "Keep me"]);
+    expect(tasks.find(task => task.uuid === uuid).status).toBe("pending");
+  }, `#!/bin/sh
+for arg do
+  if [ "$arg" = Gate ]; then
+    task "$@" || exit 1
+    touch "$TASKDATA/../started"
+    count=0
+    while [ ! -f "$TASKDATA/../release" ] && [ "$count" -lt 500 ]; do
+      sleep 0.02
+      count=$((count+1))
+    done
+    exit 0
+  fi
+done
+exec task "$@"
+`), 15000);
+
+integration("failed readback includes the UUID for a task or partially created project", () =>
+  withServer(async (client, env) => {
+    const task = await client.callTool({ name: "add_task", arguments: { description: "Saved" } });
+    const tree = await client.callTool({ name: "create_project_tree", arguments: {
+      project_name: "Project", project_description: "Root", tasks: [{ description: "Skipped" }],
+    } });
+    const records = JSON.parse(spawnSync("task", ["export"], { env, encoding: "utf8" }).stdout);
+    expect(records).toHaveLength(2);
+    expect(task.isError).toBe(true);
+    expect(task.structuredContent?.data).toMatchObject({
+      failed_step: "readback", completed_annotations: 0,
+      created_uuid: records.find(record => record.description === "Saved").uuid,
+    });
+    expect(tree.isError).toBe(true);
+    expect(tree.structuredContent?.data).toMatchObject({
+      project_uuid: records.find(record => record.description === "Root").uuid,
+      metadata: { total: 1 }, tasks: [],
+    });
+  }, `#!/bin/sh
+for arg do
+  if [ "$arg" = export ]; then echo "Read failed" >&2; exit 1; fi
+done
+exec task "$@"
+`), 15000);

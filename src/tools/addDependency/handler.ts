@@ -13,13 +13,14 @@ export async function handleAddDependency(
 ): Promise<TaskWarriorTask> {
 
   const task = await getTaskByUuid(args.task_uuid);
-  const currentDepends = task.depends || [];
+  const currentDepends = (task.depends ?? []).map(id => id.toLowerCase());
+  const dependency = args.depends_on_uuid.toLowerCase();
 
-  if (currentDepends.includes(args.depends_on_uuid)) {
+  if (currentDepends.includes(dependency)) {
     return task;
   }
 
-  await setTaskDependencies(args.task_uuid, [...currentDepends, args.depends_on_uuid]);
+  await setTaskDependencies(task.uuid, [...currentDepends, dependency]);
 
   // Return the modified task
   return await getTaskByUuid(args.task_uuid);

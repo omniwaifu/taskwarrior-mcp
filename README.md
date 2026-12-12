@@ -117,6 +117,13 @@ MCP `isError:true`, `status:"error"`, and `error:{code,message}`. Partial operat
 retain their progress in `data`; inspect it before retrying. Invalid MCP inputs are
 reported by the SDK before execution.
 
+Unknown arguments are rejected, including fields inside batch modifications and
+project children. Descriptions and annotations must contain non-whitespace text.
+If `add_task` creates a record but a later step fails, `TASK_PARTIALLY_CREATED`
+includes `data.created_uuid`, `data.completed_annotations`, and `data.failed_step`
+(`annotation` or `readback`). An annotation failure also includes the zero-based
+`data.failed_annotation_index`. Fetch the existing task before retrying any notes.
+
 GTD tools return enriched responses with:
 - `tasks` - Array of task objects
 - `metadata` - Counts (total, actionable, blocked, waiting, completed)
@@ -133,12 +140,18 @@ GTD tools return enriched responses with:
    `{"uuid":"<UUID>","action":"next_action","description":"Draft proposal outline","context":"@work","estimated_minutes":15}`.
 3. Call `get_next_actions` with `{"context":"@work","max_minutes":15}`.
 
-Clarification preserves unrelated tags and removes `inbox` and incompatible workflow
-tags. `project` requires a project name and turns the existing item into a project root;
-`create_project_tree` creates a new root with children and dependencies. `someday` and
-`reference` remain stored but are excluded from next actions. `delete` marks the item
-deleted. An optional `note` adds an annotation after classification; a failure reports
+Clarification accepts pending or waiting tasks. Reclassification is available after
+an item leaves the inbox so a delegated task can become a next action again.
+Classification preserves unrelated tags and removes `inbox` and incompatible
+workflow tags. The `project` action requires a nonblank supplied or existing name
+and turns the item into a project root. `create_project_tree` creates a new root
+with children and dependencies. `someday` and `reference` stay out of next actions.
+An optional `note` adds an annotation after classification. A failure reports
 that classification already succeeded.
+
+The `delete` action requires an open task still tagged `inbox`. Choosing it
+authorizes noninteractive deletion. It cannot be combined with a `note`.
+Use `delete_task` for an explicit deletion outside the inbox.
 
 Delegate with `process_inbox_item` using
 `{"uuid":"<UUID>","action":"waiting","waiting_for":"Alex","follow_up":"tomorrow"}`.
@@ -147,12 +160,20 @@ Passing that date never makes the task actionable automatically. `get_waiting_fo
 supports recipient/project filters and `follow_up_due:true`; `weekly_review` includes
 `groups.follow_ups_due`. Clarify as `next_action` to clear delegation, or explicitly
 clear `waiting_for` and `follow_up` with `modify_task`. Native `wait` still means defer
-until a date and is separate from delegation.
+until a date and is separate from delegation. All classifications preserve
+an omitted `wait`. Send `wait:""` to clear it. Re-delegating preserves an
+omitted `follow_up`. Other classifications clear both delegation fields.
 
 ### Queries and project navigation
 
 `query_tasks` accepts status, project, tags, dates, context, priority, waiting_for,
-parent, active, and blocked filters. Project filters include subprojects. Sort by
+parent, active, and blocked filters. Project and tag matching is case-sensitive.
+`App` includes `App.UI` and excludes `Apple`. Every supplied tag must be an
+exact member of the task's tags. Omitted filters and empty tag arrays impose
+no restriction. Blank project names are invalid. Empty `parent` or `priority`
+selects tasks missing that field. Empty context, recipient, description and
+date filters are ignored. `list_tasks` applies its limit after all filters.
+Sort by
 urgency (default descending), configured priority (default highest first), due, entry,
 modified, description, or project. `sort_order` can be `asc` or `desc`; missing values
 come last and UUID breaks ties. `list_tasks` retains its raw-array interface.
@@ -168,8 +189,13 @@ unless noted otherwise; inbox processing insights cover the whole inbox.
 Call `get_task_tree` with `{"project":"Launch"}` or `{"uuid":"<ROOT_UUID>"}`.
 Nodes contain the task, depth, child UUIDs, and unresolved dependency UUIDs. Counts
 apply to returned nodes, including completed/deleted history. Default limits are
-`depth:10` and `max_nodes:200` (maximum 100 and 500). If `metadata.truncated` is true,
-continue from a child UUID. Cycles and missing/out-of-scope parents produce warnings.
+`depth:10` and `max_nodes:200` (maximum 100 and 500). When `metadata.truncated`
+is true, repeat the request with `cursor` set to `metadata.next_cursor`. Keep
+the same project, root UUID and depth. Pages cover all roots, siblings and
+disconnected components. Each successive depth range spans `depth + 1` levels
+and may take multiple pages. Depths stay relative to the original roots.
+The server computes traversal order across the selected tree before paging.
+Changed results invalidate the cursor. Cycles and missing parents produce warnings.
 Project hierarchy uses `mcp_parent`, independently of recurrence.
 
 ### Task Fields
@@ -200,6 +226,12 @@ Set `recur` with `due` to create habits:
 ```
 
 TaskWarrior creates a template task (status:recurring) that generates instances.
+Explicit recurrence writes use Taskwarrior's configured maintenance behavior
+to initialize instances. Read-only exports disable hooks, garbage collection and
+recurrence generation. They show stored instances. Run a regular Taskwarrior
+report such as `task next` to generate new instances and process expirations
+when needed. Frequency filters recognize short and ISO periods such as `1d`,
+`1w`, `1mo`, `1y` and `P1D` and group intervals by their calendar unit.
 `get_recurring_tasks` calculates statistics from exported instances and their due dates,
 not the template mask. Future unfinished instances do not reduce completion rates or
 break streaks. An unfinished or deleted occurrence counts as missed once its due time
@@ -234,6 +266,20 @@ individual edits, including dependency changes and parent. Omitted fields remain
 field combinations; a failed dependency replacement does not apply the other
 modifications in that same command.
 
+Supply at least one effective modification. An empty object or only empty
+add/remove arrays is rejected. UUID inputs are case-insensitive. Status requests
+are checked against the persisted task for individual and batch edits.
+
+- `waiting` requires an open task and a future `wait` in the request. Some
+  Taskwarrior versions export deferred tasks as pending with a future wait.
+- `recurring` requires an open task or existing template, a due date and a
+  recurrence pattern. An occurrence cannot become a template. To set a pattern
+  with an explicit status, use `recurring`.
+- `pending` cannot reopen templates. Clear any active native deferral with
+  `wait:""` in the same request.
+- `completed` and `deleted` are explicit state changes subject to Taskwarrior's
+  own validation. Inspect the task before retrying a `STATUS_MISMATCH` error.
+
 Project creation validates dependency indices and cycles before writing. It uses
 UUID output, so `verbose=nothing` works. Project and batch operations are not
 transactions: failures return MCP `isError:true` and identify completed work where
@@ -247,6 +293,11 @@ records concurrently. Subprocesses run without a shell, asynchronously, with clo
 stdin, a 10 MiB output limit and a 30-second timeout. Set `TASK_TIMEOUT_MS` to an
 integer from 1 to 300000 to adjust the timeout. Interactive confirmations are not
 possible; `delete_task` supports `skipConfirmation:true` for an authorized deletion.
+
+MCP cancellation or a closed input stream stops queued calls before execution.
+An in-flight Taskwarrior command can finish. The server checks for cancellation
+before starting each subsequent command. Earlier writes remain committed and
+the client may receive no final response. Inspect the database before retrying.
 
 The stdio transport caps buffered input at 1 MiB; validation also caps combined
 input elements at 25,000 and the server queues at most 100 tool calls. Task contents
@@ -263,6 +314,8 @@ dependencies do not block tasks. Time filtering uses `estimated_minutes`, fallin
 values in minutes. `max_minutes` takes precedence over `time_available`. Unknown
 estimates are excluded when a time filter is set unless `include_unestimated:true`.
 Urgency is not treated as a duration estimate.
+With `include_blocked:true`, blocked results count toward `page.total` and stay
+out of `metadata.actionable` and recommendations to start a task.
 
 ## Development
 
@@ -289,8 +342,8 @@ are explicit commands. Integrity hashes establish artifact consistency, not trus
 in package contents.
 
 `bun audit` checks development dependencies as well as the server's dependencies.
-The full audit is clean after the November 9, 2026 tooling migration; the CI audit
-remains enabled with no advisory suppressions.
+CI audits the entire lockfile without advisory suppressions. A separate offline
+test checks resolved versions of cross-spawn, minimatch, Hono and its Node adapter.
 
 Packaging uses `scripts/mcpb.mjs`, the vendored official MCPB 0.3 JSON schema, Ajv,
 and fflate. It produces the same four-file Node bundle without installing the
@@ -298,8 +351,6 @@ MCPB CLI and its vulnerable Zod 3 dependency chain. It validates the manifest,
 launch configuration, ESM metadata, and explicit file allowlist. See
 [tooling security notes](docs/tooling-security.md) for review and compatibility evidence.
 
-The exact minimatch 11.0.1 override fixes its glob-expansion advisory. This is a
-reviewed major-version exception for ESLint/TypeScript ESLint's actual matching
-APIs; regression tests check file selection, ignored output, type-aware rules,
-and bounded adversarial expansion. Remove the override when upstream dependency
-ranges accept a patched release. No global Zod override is used.
+The current overrides pin minimatch 11.0.10 and cross-spawn 7.1.1.
+Regression tests check file selection, ignored output, type-aware rules,
+and bounded glob expansion. No global Zod override is used.

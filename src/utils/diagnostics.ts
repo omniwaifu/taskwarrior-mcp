@@ -1,6 +1,6 @@
 import { access } from "node:fs/promises";
 import { constants } from "node:fs";
-import { executeTaskWarriorCommandRaw } from "./taskwarrior.js";
+import { executeTaskWarriorCommandRaw, READ_OPTIONS } from "./taskwarrior.js";
 
 /** Inspect runtime/configuration without exporting or modifying task records. */
 export async function inspectEnvironment() {
@@ -23,7 +23,7 @@ export async function inspectEnvironment() {
   }
   if (checks.every(check => check.ok)) {
     try {
-      const configuredData = await executeTaskWarriorCommandRaw(["rc.verbose=nothing", "_get", "rc.data.location"], { encoding: "utf8", timeout: 5000 });
+      const configuredData = await executeTaskWarriorCommandRaw([...READ_OPTIONS, "rc.verbose=nothing", "_get", "rc.data.location"], { encoding: "utf8", timeout: 5000 });
       checks.push({ name: "configuration", ok: !!configuredData, message: configuredData
         ? "Taskwarrior can read its data-location configuration. This does not verify database integrity or write access."
         : "No data location configured. Run task in your terminal to finish setup, then retry." });

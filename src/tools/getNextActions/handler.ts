@@ -25,7 +25,7 @@ export async function handleGetNextActions(
 
   // Filter out waiting tasks (wait date in future)
   const now = new Date();
-  let actionableTasks = allTasks.filter(task => isActionable(task, now.getTime(), args.include_blocked, statuses));
+  let candidates = allTasks.filter(task => isActionable(task, now.getTime(), args.include_blocked, statuses));
 
   // Filter only explicit numeric minute estimates; urgency is not a duration.
   if (args.max_minutes !== undefined || args.time_available) {
@@ -37,7 +37,7 @@ export async function handleGetNextActions(
       "2hours+": Infinity
     }[args.time_available!];
 
-    actionableTasks = actionableTasks.filter(task => {
+    candidates = candidates.filter(task => {
       const estimate = task.estimated_minutes ?? task.complexity;
       if (estimate !== undefined && estimate !== "") {
         const minutes = Number(estimate);
@@ -49,25 +49,26 @@ export async function handleGetNextActions(
   }
 
   // Sort by urgency (descending)
-  actionableTasks.sort((a, b) => (b.urgency || 0) - (a.urgency || 0) || a.uuid.localeCompare(b.uuid));
+  candidates.sort((a, b) => (b.urgency || 0) - (a.urgency || 0) || a.uuid.localeCompare(b.uuid));
 
-  const allActionableCount = actionableTasks.length;
-  const page = paginate(actionableTasks, args, { ...args, tool: "get_next_actions" });
-  actionableTasks = page.items;
+  const ready = (task: typeof candidates[number]) => isActionable(task, now.getTime(), false, statuses);
+  const allActionableCount = candidates.filter(ready).length;
+  const page = paginate(candidates, args, { ...args, tool: "get_next_actions" });
+  const returnedTasks = page.items;
 
   // Calculate metadata
   const blocked = allTasks.filter(t => unmetDependencies(t, statuses).length > 0).length;
   const waiting = allTasks.filter(task => isWaiting(task, now.getTime())).length;
 
   // Generate insights
-  const insights = generateInsights(actionableTasks, {
+  const insights = generateInsights(returnedTasks, {
     statuses,
     includeRecommendations: true,
     includeWarnings: true,
   });
 
   // Add specific recommendations
-  if (actionableTasks.length === 0) {
+  if (returnedTasks.length === 0) {
     insights.summary = "No actionable tasks found";
     insights.recommendations = insights.recommendations || [];
     if (blocked > 0) {
@@ -78,8 +79,8 @@ export async function handleGetNextActions(
     }
   } else {
     // Recommend starting with highest urgency
-    const topTask = actionableTasks[0];
-    if (topTask.urgency && topTask.urgency > 10) {
+    const topTask = returnedTasks.find(ready);
+    if (topTask?.urgency && topTask.urgency > 10) {
       insights.recommendations = insights.recommendations || [];
       insights.recommendations.unshift(
         `Start with "${topTask.description}" (urgency: ${topTask.urgency.toFixed(1)})`
@@ -89,7 +90,7 @@ export async function handleGetNextActions(
 
   // Build context grouping
   const contexts = Object.create(null) as { [key: string]: { count: number; high_priority: number } };
-  for (const task of actionableTasks) {
+  for (const task of returnedTasks) {
     if (task.context) {
       if (!contexts[task.context]) {
         contexts[task.context] = { count: 0, high_priority: 0 };
@@ -102,7 +103,7 @@ export async function handleGetNextActions(
   }
 
   const response: EnrichedResponse = {
-    tasks: actionableTasks,
+    tasks: returnedTasks,
     page: page.page,
     metadata: {
       total: allTasks.length,

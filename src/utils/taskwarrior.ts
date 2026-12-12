@@ -2,6 +2,10 @@ import { execFile, type ExecFileOptionsWithStringEncoding } from "node:child_pro
 import { TaskWarriorTaskSchema, type TaskWarriorTask } from "../types/task.js";
 import { GTD_CONFIGURATION } from "./attributes.js";
 import { isValidUuid } from "./uuid.js";
+import { checkCancellation } from "./cancellation.js";
+
+// Even filtered exports may create occurrences and expire unrelated tasks.
+export const READ_OPTIONS = ["rc.recurrence=off", "rc.gc=off", "rc.hooks=off"];
 
 const NO_MATCH = /^(?:No matches|No tasks specified|No tasks found|No tasks|No pending tasks)\.?$/i;
 
@@ -10,6 +14,7 @@ export async function executeTaskWarriorCommandRaw(
   commandArgs: string[],
   options?: ExecFileOptionsWithStringEncoding,
 ): Promise<string> {
+  checkCancellation();
   const configuredTimeout = Number(process.env.TASK_TIMEOUT_MS ?? 30_000);
   if (!Number.isInteger(configuredTimeout) || configuredTimeout < 1 || configuredTimeout > 300_000) {
     throw new Error("TASK_TIMEOUT_MS must be an integer between 1 and 300000.");
@@ -52,8 +57,11 @@ export function parseTaskwarriorExport(output: string): TaskWarriorTask[] {
   });
 }
 
-export async function executeTaskWarriorCommandJson(args: string[]): Promise<TaskWarriorTask[]> {
-  const commandArgs = [...GTD_CONFIGURATION, "rc.json.array=on", "rc.verbose=nothing", ...args];
+export async function executeTaskWarriorCommandJson(args: string[], options: { initializeRecurrence?: boolean } = {}): Promise<TaskWarriorTask[]> {
+  // Only an explicit recurrence write should initialize occurrences using the
+  // user's normal maintenance settings. All read tools use the safe default.
+  const flags = options.initializeRecurrence ? [] : READ_OPTIONS;
+  const commandArgs = [...flags, ...GTD_CONFIGURATION, "rc.json.array=on", "rc.verbose=nothing", ...args];
   if (!args.some(arg => arg.toLowerCase() === "export")) commandArgs.push("export");
   try {
     return parseTaskwarriorExport(await executeTaskWarriorCommandRaw(commandArgs));
@@ -64,9 +72,9 @@ export async function executeTaskWarriorCommandJson(args: string[]): Promise<Tas
   }
 }
 
-export async function getTaskByUuid(uuid: string): Promise<TaskWarriorTask> {
+export async function getTaskByUuid(uuid: string, options?: { initializeRecurrence?: boolean }): Promise<TaskWarriorTask> {
   if (!isValidUuid(uuid)) throw new Error("Invalid UUID format provided.");
-  const tasks = await executeTaskWarriorCommandJson([uuid]);
+  const tasks = await executeTaskWarriorCommandJson([uuid.toLowerCase()], options);
   if (tasks.length === 0) throw new Error(`Task with UUID '${uuid}' not found.`);
   if (tasks.length !== 1) throw new Error(`Expected exactly one task for UUID '${uuid}'.`);
   return tasks[0];

@@ -467,7 +467,10 @@ integrationDescribe("TaskWarrior integration", () => {
   });
 
   test("deletion confirms deleted status and does not mistake retained history for failure", async () => {
+    writeFileSync(sandbox.taskrc, (await Bun.file(sandbox.taskrc).text()).replace("confirmation=no", "confirmation=yes"));
     const task = await handleAddTask({ description: "Disposable" });
+    expect((await deleteTaskHandler({ uuid: task.uuid })).status).toBe("error");
+    expect((await getTaskByUuid(task.uuid)).status).toBe("pending");
     const deleted = await deleteTaskHandler({ uuid: task.uuid, skipConfirmation: true });
     expect(deleted.status).toBe("success");
     expect((await getTaskByUuid(task.uuid)).status).toBe("deleted");
@@ -496,8 +499,9 @@ integrationDescribe("TaskWarrior integration", () => {
   });
 
   test("export preserves Unicode and custom priority values", async () => {
-    await executeTaskWarriorCommandRaw(["add", "description:Unicode", "project:研究", "tags:café"]);
-    expect((await handleListTasks({}))[0]).toMatchObject({ project: "研究", tags: ["café"] });
+    writeFileSync(sandbox.taskrc, await Bun.file(sandbox.taskrc).text() + "uda.priority.values=critical,normal,\n");
+    await executeTaskWarriorCommandRaw(["add", "description:Unicode", "project:研究", "tags:café", "priority:critical"]);
+    expect((await handleListTasks({}))[0]).toMatchObject({ project: "研究", tags: ["café"], priority: "critical" });
   });
 
   test("clears dates and GTD attributes explicitly, including batch changes", async () => {
@@ -505,8 +509,9 @@ integrationDescribe("TaskWarrior integration", () => {
     expect((await modifyTaskHandler({ uuid: task.uuid, due: "", scheduled: "", context: "", energy: "" })).status).toBe("success");
     const cleared = await getTaskByUuid(task.uuid);
     for (const field of ["due", "scheduled", "context", "energy"]) expect(cleared[field]).toBeUndefined();
-    await handleBatchModifyTasks({ uuids: [task.uuid], modifications: { due: "2099-01-01" } });
-    await handleBatchModifyTasks({ uuids: [task.uuid], modifications: { due: "" } });
+    expect((await handleBatchModifyTasks({ uuids: [task.uuid], modifications: { due: "2099-01-01" } })).status).toBe("success");
+    expect((await getTaskByUuid(task.uuid)).due).toBeDefined();
+    expect((await handleBatchModifyTasks({ uuids: [task.uuid], modifications: { due: "" } })).status).toBe("success");
     expect((await getTaskByUuid(task.uuid)).due).toBeUndefined();
   });
 
@@ -557,6 +562,7 @@ integrationDescribe("TaskWarrior integration", () => {
     const report = await handleGetRecurringTasks({ frequency: "all", include_completed: false });
     expect(report.tasks).toHaveLength(1);
     expect(report.tasks[0]).toMatchObject({ uuid: habit.uuid, habit_stats: { evaluated_instances: 0, current_streak: 0 } });
+    expect((await handleListTasks({})).some(task => task.parent === habit.uuid)).toBe(true);
     expect(report.insights?.recommendations?.some(line => line.includes("broken streaks"))).not.toBe(true);
     expect((await handleWeeklyReview()).groups?.habits_with_broken_streaks).toEqual([]);
   });
@@ -614,4 +620,134 @@ integrationDescribe("TaskWarrior integration", () => {
     expect((await getTaskByUuid(task.uuid)).annotations ?? []).toEqual([]);
   });
 
+  test("status transitions reject incomplete templates and waits before any changes", async () => {
+    const plain = await handleAddTask({ description: "Keep me" });
+    const dated = await handleAddTask({ description: "Dated", due: "tomorrow" });
+    for (const changes of [
+      { status: "recurring" }, { status: "recurring", recur: "daily" },
+      { status: "waiting" }, { status: "waiting", wait: "yesterday" },
+    ] as const) {
+      const result = await modifyTaskHandler({ uuid: plain.uuid, ...changes, description: "Wrong" });
+      expect(result.status).toBe("error");
+      expect(await getTaskByUuid(plain.uuid)).toMatchObject({ status: "pending", description: "Keep me" });
+    }
+    for (const status of ["waiting", "recurring"] as const) {
+      const result = await handleBatchModifyTasks({ uuids: [plain.uuid, dated.uuid], modifications: { status, priority: "H" } });
+      expect(result.status).toBe("error");
+      expect(result.metadata.actionable).toBe(0);
+    }
+    // Allow normal CLI maintenance to run. It used to delete malformed templates.
+    const persisted = JSON.parse(await executeTaskWarriorCommandRaw(["export"]));
+    expect(persisted).toHaveLength(2);
+    for (const task of persisted) {
+      expect(task.status).toBe("pending");
+      expect(task.priority).toBeUndefined();
+      expect(task.wait).toBeUndefined();
+      expect(task.recur).toBeUndefined();
+    }
+  });
+
+  test("valid status changes persist, including derived waits and templates", async () => {
+    const { uuid } = await handleAddTask({ description: "Lifecycle" });
+    for (const status of ["completed", "pending"] as const) {
+      expect((await modifyTaskHandler({ uuid, status })).status).toBe("success");
+      expect((await getTaskByUuid(uuid)).status).toBe(status);
+    }
+    expect((await modifyTaskHandler({ uuid, status: "waiting", wait: "tomorrow" })).status).toBe("success");
+    expect((await handleGetWaitingFor({})).tasks).toMatchObject([{ uuid }]);
+    expect((await modifyTaskHandler({ uuid, status: "pending" })).status).toBe("error");
+    expect((await getTaskByUuid(uuid)).wait).toBeDefined();
+    expect((await modifyTaskHandler({ uuid, wait: "", status: "pending" })).status).toBe("success");
+    expect((await getTaskByUuid(uuid)).wait).toBeUndefined();
+    expect((await modifyTaskHandler({ uuid, status: "recurring", recur: "daily", due: "tomorrow" })).status).toBe("success");
+    expect(await getTaskByUuid(uuid)).toMatchObject({ status: "recurring", recur: "daily" });
+  });
+
+  test("a successful CLI exit cannot conceal a failed status transition", async () => {
+    const { uuid } = await handleAddTask({ description: "Unchanged" });
+    const shim = join(sandbox.tempDir, "ignore-modify");
+    writeFileSync(shim, '#!/bin/sh\nfor arg do [ "$arg" = modify ] && exit 0; done\nexec task "$@"\n', { mode: 0o755 });
+    process.env.TASK_BIN = shim;
+    expect((await modifyTaskHandler({ uuid, status: "completed" })).error?.code).toBe("STATUS_MISMATCH");
+    expect((await getTaskByUuid(uuid)).status).toBe("pending");
+  });
+
+  test("reads leave ungenerated recurrences and expired tasks untouched", async () => {
+    const quiet = ["rc.recurrence=off", "rc.gc=off"];
+    await executeTaskWarriorCommandRaw([...quiet, "add", "due:tomorrow", "recur:daily", "--", "Habit"]);
+    await executeTaskWarriorCommandRaw([...quiet, "add", "until:yesterday", "--", "Expired"]);
+    const snapshot = async () => JSON.parse(await executeTaskWarriorCommandRaw([...quiet, "export"]))
+      .map(({ uuid, status, mask, parent, modified }) => ({ uuid, status, mask, parent, modified }));
+    const before = await snapshot();
+    expect(before).toHaveLength(2);
+    expect(await handleListTasks({ project: "Absent" })).toEqual([]);
+    await handleGetNextActions({});
+    await handleWeeklyReview();
+    await handleGetRecurringTasks({ frequency: "all", include_completed: false });
+    expect(await snapshot()).toEqual(before);
+    await executeTaskWarriorCommandRaw(["export"]);
+    expect(await snapshot()).not.toEqual(before);
+  });
+
+  test("list limits apply after exact project and tag matching", async () => {
+    await handleAddTask({ description: "Prefix", project: "Apple", tags: ["work", "foo", "someday"] });
+    await handleAddTask({ description: "Substring", project: "App", tags: ["workshop", "foobar"] });
+    await handleAddTask({ description: "Case", project: "app", tags: ["Work", "foo"] });
+    const match = await handleAddTask({ description: "Wanted", project: "App.UI", tags: ["work", "foo", "someday"] });
+    expect(await handleListTasks({ limit: 1 })).toHaveLength(1);
+    expect(await handleListTasks({ limit: 20 })).toHaveLength(4);
+    expect(await handleListTasks({ tags: [] })).toHaveLength(4);
+    const matches = await handleListTasks({ project: "App", tags: ["work", "foo"], limit: 1 });
+    expect(matches.map(task => task.uuid)).toEqual([match.uuid]);
+    expect((await handleGetSomedayMaybe({ project: "App" })).tasks).toMatchObject([{ uuid: match.uuid }]);
+  });
+
+  test("blocked candidates are visible without inflating actionability or start recommendations", async () => {
+    const blocker = await handleAddTask({ description: "Elsewhere" });
+    const blocked = await handleAddTask({ description: "Not yet", depends: [blocker.uuid], project: "Test", priority: "H", due: "yesterday" });
+    const result = await handleGetNextActions({ project: "Test", include_blocked: true });
+    expect(result.tasks).toMatchObject([{ uuid: blocked.uuid }]);
+    expect(result.page?.total).toBe(1);
+    expect(result.metadata).toMatchObject({ actionable: 0, blocked: 1 });
+    expect(result.insights?.summary).toContain("0 actionable");
+    expect(result.insights?.recommendations?.some(line => line.startsWith("Start with"))).toBe(false);
+    await handleAddTask({ description: "Ready", project: "Test", priority: "H", due: "yesterday" });
+    const mixed = await handleGetNextActions({ project: "Test", include_blocked: true });
+    expect(mixed.metadata.actionable).toBe(1);
+    expect(mixed.page?.total).toBe(2);
+    expect(mixed.insights?.recommendations?.some(line => line.startsWith('Start with "Ready"'))).toBe(true);
+  });
+
+  test("no fabricated activity age for missing projects", async () => {
+    const missing = await handleGetProjectStatus({ project: "Missing" });
+    expect(missing.metadata.total).toBe(0);
+    expect(missing.insights?.summary).toContain("No tasks");
+    expect(missing.insights?.recommendations).toEqual([]);
+  });
+
+  test("recurrence filters and groups recognize short forms and ISO periods", async () => {
+    const patterns = { daily: ["1d", "P1D"], weekly: ["1w", "P1W"], monthly: ["1mo", "P1M"], yearly: ["1y", "P1Y", "annual"] };
+    for (const pattern of Object.values(patterns).flat()) {
+      await handleAddTask({ description: pattern, recur: pattern, due: "tomorrow" });
+    }
+    for (const frequency of Object.keys(patterns) as (keyof typeof patterns)[]) {
+      const result = await handleGetRecurringTasks({ frequency, include_completed: false });
+      expect(result.tasks.map(task => task.description).sort()).toEqual([...patterns[frequency]].sort());
+      expect(result.groups?.[frequency]).toEqual(result.tasks);
+    }
+  });
+
+  test("mixed-case dependency UUIDs work for edits, batch changes, and individual links", async () => {
+    const a = await handleAddTask({ description: "A" });
+    const b = await handleAddTask({ description: "B" });
+    const { uuid } = await handleAddTask({ description: "Child", depends: [a.uuid.toUpperCase()] });
+    const upper = a.uuid.toUpperCase();
+    expect((await modifyTaskHandler({ uuid, removeDepends: [upper], addDepends: [b.uuid.toUpperCase()] })).status).toBe("success");
+    expect((await getTaskByUuid(uuid)).depends).toEqual([b.uuid]);
+    await handleBatchModifyTasks({ uuids: [uuid], modifications: { removeDepends: [b.uuid.toUpperCase()] } });
+    expect((await getTaskByUuid(uuid)).depends ?? []).toEqual([]);
+    const link = { task_uuid: uuid.toUpperCase(), depends_on_uuid: upper };
+    expect((await handleAddDependency(link)).depends).toEqual([a.uuid]);
+    expect((await handleRemoveDependency(link)).depends ?? []).toEqual([]);
+  });
 });
