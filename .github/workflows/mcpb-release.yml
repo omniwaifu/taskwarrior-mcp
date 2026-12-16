@@ -1,10 +1,10 @@
 name: Build and Release MCPB Bundle
 
 # Draft-first release flow. Pushing a signed vX.Y.Z tag builds and tests the
-# bundle with read-only permissions, then a separate publisher attaches that
-# exact file to a draft release, checks it byte for byte, and only then
-# publishes. Assets on a published release are never replaced.
-# See docs/releasing.md.
+# bundle with read-only permissions, then a separate job attaches that exact
+# file to a draft release and checks it byte for byte. Publishing the draft is
+# a manual step for now; automatic publishing comes after a rehearsal.
+# Assets on a published release are never replaced. See docs/releasing.md.
 
 on:
   push:
@@ -13,14 +13,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing signed tag to release (for example v2.3.0, or v2.3.0-rehearsal.1 for a rehearsal)
+        description: Existing signed tag to draft (for example v2.3.0, or v2.2.0-rehearsal.1 for a rehearsal)
         required: true
         type: string
-      publish:
-        description: Publish after verification. Leave off to stop at a verified draft.
-        required: false
-        type: boolean
-        default: false
 
 permissions: {}
 
@@ -183,7 +178,7 @@ jobs:
           MCP_TEST_ENTRY: ${{ runner.temp }}/release-check/server/index.js
         run: bun test test/mcp-schema.test.ts
 
-      - name: Keep the tested bundle for the publisher
+      - name: Keep the tested bundle for the draft job
         uses: actions/upload-artifact@v7
         with:
           name: mcpb-release
@@ -193,8 +188,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  publish:
-    name: Attach to draft and publish
+  draft:
+    name: Attach to draft release
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -207,7 +202,6 @@ jobs:
       SHA: ${{ needs.build.outputs.sha }}
       ASSET: ${{ needs.build.outputs.asset }}
       DIGEST: ${{ needs.build.outputs.digest }}
-      PUBLISH: ${{ github.event_name == 'push' || inputs.publish }}
 
     steps:
       # No checkout: this job holds write permission and runs no repository code.
@@ -296,17 +290,5 @@ jobs:
           cmp "check/$ASSET.sha256" "release/$ASSET.sha256" || fail "Downloaded checksum file differs."
           echo "Draft $RELEASE_ID holds the tested bundle byte for byte."
 
-      - name: Publish the release
-        if: env.PUBLISH == 'true'
-        env:
-          RELEASE_ID: ${{ steps.draft.outputs.id }}
-        run: |
-          set -euo pipefail
-          gh api -X PATCH "repos/$GH_REPO/releases/$RELEASE_ID" -F draft=false --jq .html_url
-          after=$(gh api "repos/$GH_REPO/releases/$RELEASE_ID" \
-            --jq '[.assets[] | .name + "=" + (.digest // "")] | sort | join(" ")')
-          echo "Published assets: $after"
-
       - name: Leave the verified draft for review
-        if: env.PUBLISH != 'true'
         run: echo "Verified draft for $TAG is ready. Publish it in GitHub, or delete it after a rehearsal."
