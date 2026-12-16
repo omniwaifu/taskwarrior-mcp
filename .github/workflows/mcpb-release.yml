@@ -1,22 +1,125 @@
 name: Build and Release MCPB Bundle
 
-on:
-  release:
-    types: [published]
+# Draft-first release flow. Pushing a signed vX.Y.Z tag builds and tests the
+# bundle with read-only permissions, then a separate publisher attaches that
+# exact file to a draft release, checks it byte for byte, and only then
+# publishes. Assets on a published release are never replaced.
+# See docs/releasing.md.
 
-permissions:
-  contents: write
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing signed tag to release (for example v2.3.0, or v2.3.0-rehearsal.1 for a rehearsal)
+        required: true
+        type: string
+      publish:
+        description: Publish after verification. Leave off to stop at a verified draft.
+        required: false
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: mcpb-release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
-  build-mcpb:
+  build:
+    name: Build and verify bundle
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      sha: ${{ steps.resolve.outputs.sha }}
+      asset: ${{ steps.bundle.outputs.asset }}
+      digest: ${{ steps.bundle.outputs.digest }}
 
     steps:
-      - name: Checkout code
+      - name: Resolve tag to a signed, merged, CI-green commit
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] \
+            || fail "Tag '$TAG' is not vX.Y.Z or vX.Y.Z-suffix."
+
+          ref_type=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.type)
+          ref_sha=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)
+          [ "$ref_type" = tag ] || fail "$TAG must be an annotated, signed tag (found a lightweight tag)."
+
+          verified=$(gh api "repos/$GH_REPO/git/tags/$ref_sha" --jq .verification.verified)
+          target_type=$(gh api "repos/$GH_REPO/git/tags/$ref_sha" --jq .object.type)
+          sha=$(gh api "repos/$GH_REPO/git/tags/$ref_sha" --jq .object.sha)
+          [ "$verified" = true ] || fail "GitHub does not show a verified signature on tag $TAG."
+          [ "$target_type" = commit ] || fail "$TAG must point directly at a commit."
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || fail "Unexpected commit SHA '$sha'."
+
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_SHA" != "$sha" ]; then
+            fail "Pushed tag commit $GITHUB_SHA does not match the tag's commit $sha."
+          fi
+
+          # Reviewed code only: the commit must already be on the default branch.
+          status=$(gh api "repos/$GH_REPO/compare/$DEFAULT_BRANCH...$sha" --jq .status)
+          case "$status" in
+            identical|behind) ;;
+            *) fail "$sha is not on $DEFAULT_BRANCH (compare status: $status)." ;;
+          esac
+
+          # CI must have passed on the default branch for this exact commit.
+          # Wait up to 20 minutes, since tags are often pushed right after the commit.
+          runs=""
+          for _ in $(seq 1 40); do
+            runs=$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?head_sha=$sha&event=push&branch=$DEFAULT_BRANCH&per_page=20" \
+              --jq '[.workflow_runs[] | .status + ":" + (.conclusion // "")] | join(" ")')
+            if [[ " $runs " == *" completed:success "* ]]; then
+              echo "CI passed for $sha."
+              break
+            fi
+            if [[ "$runs" =~ (queued|in_progress|waiting|pending|requested) ]]; then
+              echo "Waiting for CI on $sha ($runs)."
+              sleep 30
+              continue
+            fi
+            fail "No successful CI run on $DEFAULT_BRANCH for $sha (runs: ${runs:-none})."
+          done
+          [[ " $runs " == *" completed:success "* ]] || fail "CI on $sha did not finish within 20 minutes."
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Releasing $TAG from $sha."
+
+      - name: Checkout tagged commit
         uses: actions/checkout@v7
         with:
+          ref: ${{ steps.resolve.outputs.sha }}
           persist-credentials: false
+
+      - name: Check tag matches package version
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          version=$(node -p 'require("./package.json").version')
+          base=${TAG#v}
+          base=${base%%-*}
+          if [ "$base" != "$version" ]; then
+            echo "::error::Tag $TAG does not match package.json version $version."
+            exit 1
+          fi
 
       - name: Set up Node.js
         uses: actions/setup-node@v7
@@ -40,19 +143,170 @@ jobs:
       - name: Run checks
         run: bun run check
 
-      - name: Build MCPB bundle
+      - name: Build MCPB bundle and record its digest
+        id: bundle
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ steps.resolve.outputs.tag }}
         run: |
+          set -euo pipefail
           bun run mcpb:validate
           bun run mcpb:pack
-          cp dist/taskwarrior-mcp.mcpb "taskwarrior-mcp-${RELEASE_TAG}.mcpb"
+          bun run mcpb:info
+          asset="taskwarrior-mcp-${TAG}.mcpb"
+          mkdir -p "$RUNNER_TEMP/release"
+          cp dist/taskwarrior-mcp.mcpb "$RUNNER_TEMP/release/$asset"
+          cd "$RUNNER_TEMP/release"
+          sha256sum "$asset" > "$asset.sha256"
+          digest=$(cut -d' ' -f1 "$asset.sha256")
+          echo "asset=$asset" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "$asset sha256 $digest"
 
-      - name: Show MCPB bundle info
-        run: bun run mcpb:info
-
-      - name: Upload MCPB bundle to release
+      - name: Smoke-test the release bundle on Node 24
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "$RELEASE_TAG" "taskwarrior-mcp-${RELEASE_TAG}.mcpb" --clobber
+          MCP_TEST_COMMAND: node
+          MCP_TEST_ENTRY: ${{ runner.temp }}/release-check/server/index.js
+          ASSET: ${{ steps.bundle.outputs.asset }}
+        run: |
+          unzip -q "$RUNNER_TEMP/release/$ASSET" -d "$RUNNER_TEMP/release-check"
+          test -f "$MCP_TEST_ENTRY"
+          bun test test/mcp-schema.test.ts
+
+      - name: Set up Node 22 compatibility runtime
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Smoke-test the release bundle on Node 22
+        env:
+          MCP_TEST_COMMAND: node
+          MCP_TEST_ENTRY: ${{ runner.temp }}/release-check/server/index.js
+        run: bun test test/mcp-schema.test.ts
+
+      - name: Keep the tested bundle for the publisher
+        uses: actions/upload-artifact@v7
+        with:
+          name: mcpb-release
+          path: |
+            ${{ runner.temp }}/release/${{ steps.bundle.outputs.asset }}
+            ${{ runner.temp }}/release/${{ steps.bundle.outputs.asset }}.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Attach to draft and publish
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.build.outputs.tag }}
+      SHA: ${{ needs.build.outputs.sha }}
+      ASSET: ${{ needs.build.outputs.asset }}
+      DIGEST: ${{ needs.build.outputs.digest }}
+      PUBLISH: ${{ github.event_name == 'push' || inputs.publish }}
+
+    steps:
+      # No checkout: this job holds write permission and runs no repository code.
+      - name: Download the tested bundle
+        uses: actions/download-artifact@v8
+        with:
+          name: mcpb-release
+          path: release
+
+      - name: Verify bundle digest and tag commit
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          cd release
+          files=$(ls -A | sort | tr '\n' ' ')
+          [ "$files" = "$ASSET $ASSET.sha256 " ] || fail "Unexpected files: $files"
+          actual=$(sha256sum "$ASSET" | cut -d' ' -f1)
+          [ "$actual" = "$DIGEST" ] || fail "Bundle digest $actual does not match the tested digest $DIGEST."
+          sha256sum -c "$ASSET.sha256"
+
+          ref_sha=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)
+          now=$(gh api "repos/$GH_REPO/git/tags/$ref_sha" --jq .object.sha)
+          [ "$now" = "$SHA" ] || fail "$TAG now points at $now, not the tested commit $SHA."
+
+      - name: Find or create the draft release
+        id: draft
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          matches=$(gh api "repos/$GH_REPO/releases?per_page=100" \
+            --jq "[.[] | select(.tag_name == \"$TAG\") | {id, draft, assets: (.assets | length)}]")
+          count=$(jq length <<<"$matches")
+          if [ "$count" -gt 1 ]; then
+            fail "More than one release uses $TAG. Delete the extra drafts and run again."
+          elif [ "$count" -eq 1 ]; then
+            [ "$(jq -r '.[0].draft' <<<"$matches")" = true ] \
+              || fail "$TAG is already published. Published assets are never replaced."
+            [ "$(jq -r '.[0].assets' <<<"$matches")" -eq 0 ] \
+              || fail "The $TAG draft already has assets. Delete them or the draft, then run again."
+            id=$(jq -r '.[0].id' <<<"$matches")
+            echo "Using existing draft $id."
+          else
+            prerelease=false
+            if [[ "$TAG" == *-* ]]; then prerelease=true; fi
+            id=$(gh api -X POST "repos/$GH_REPO/releases" \
+              -f tag_name="$TAG" -f name="$TAG" \
+              -F draft=true -F prerelease="$prerelease" -F generate_release_notes=true \
+              --jq .id)
+            echo "Created draft $id."
+          fi
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
+      - name: Upload bundle and checksum to the draft
+        env:
+          RELEASE_ID: ${{ steps.draft.outputs.id }}
+        run: |
+          set -euo pipefail
+          [ "$(gh api "repos/$GH_REPO/releases/$RELEASE_ID" --jq .draft)" = true ] \
+            || { echo "::error::Release $RELEASE_ID is no longer a draft."; exit 1; }
+          # No --clobber: an existing asset with the same name fails the upload.
+          gh release upload "$TAG" "release/$ASSET" "release/$ASSET.sha256"
+
+      - name: Verify the draft holds exactly the tested files
+        env:
+          RELEASE_ID: ${{ steps.draft.outputs.id }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          release=$(gh api "repos/$GH_REPO/releases/$RELEASE_ID")
+          [ "$(jq -r .draft <<<"$release")" = true ] || fail "Release is no longer a draft."
+          [ "$(jq -r .tag_name <<<"$release")" = "$TAG" ] || fail "Draft is not attached to $TAG."
+          names=$(jq -r '[.assets[].name] | sort | join(" ")' <<<"$release")
+          [ "$names" = "$ASSET $ASSET.sha256" ] || fail "Draft assets are '$names'."
+
+          sum_digest=$(sha256sum "release/$ASSET.sha256" | cut -d' ' -f1)
+          for pair in "$ASSET=$DIGEST" "$ASSET.sha256=$sum_digest"; do
+            name=${pair%%=*}
+            want=${pair#*=}
+            got=$(jq -r --arg n "$name" '.assets[] | select(.name == $n) | .digest // ""' <<<"$release")
+            [ -z "$got" ] || [ "$got" = "sha256:$want" ] || fail "GitHub reports $name as $got, expected sha256:$want."
+          done
+
+          mkdir check
+          gh release download "$TAG" --dir check --pattern "$ASSET" --pattern "$ASSET.sha256"
+          cmp "check/$ASSET" "release/$ASSET" || fail "Downloaded $ASSET differs from the tested bundle."
+          cmp "check/$ASSET.sha256" "release/$ASSET.sha256" || fail "Downloaded checksum file differs."
+          echo "Draft $RELEASE_ID holds the tested bundle byte for byte."
+
+      - name: Publish the release
+        if: env.PUBLISH == 'true'
+        env:
+          RELEASE_ID: ${{ steps.draft.outputs.id }}
+        run: |
+          set -euo pipefail
+          gh api -X PATCH "repos/$GH_REPO/releases/$RELEASE_ID" -F draft=false --jq .html_url
+          after=$(gh api "repos/$GH_REPO/releases/$RELEASE_ID" \
+            --jq '[.assets[] | .name + "=" + (.digest // "")] | sort | join(" ")')
+          echo "Published assets: $after"
+
+      - name: Leave the verified draft for review
+        if: env.PUBLISH != 'true'
+        run: echo "Verified draft for $TAG is ready. Publish it in GitHub, or delete it after a rehearsal."
