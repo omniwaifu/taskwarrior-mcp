@@ -2,9 +2,9 @@
 
 Releases are drafted by `.github/workflows/mcpb-release.yml`. The bundle is
 built and tested before the release exists, and the draft carries that exact
-file. For now the workflow stops at a verified draft and you publish it by
-hand. Automatic publishing will be turned on in a follow-up once the rehearsal
-below has passed.
+file. A signed stable version tag push publishes the draft only after those
+checks pass. Manual workflow runs always stop at a verified draft, even when
+the input is a stable version tag.
 
 ## Steps
 
@@ -26,7 +26,9 @@ below has passed.
      still points at the tested commit, creates a draft release with generated
      notes, uploads the bundle and a `.sha256` file without replacing anything,
      then downloads them back and compares them byte for byte.
-4. Open the draft in GitHub, edit the notes if you want, and publish it.
+4. For a stable tag push, the same job rechecks the tag, draft and assets,
+   then publishes that draft. For a manual run, review the draft in GitHub
+   and publish it yourself if it is a real release. Never publish a rehearsal.
 
 Do not create or publish the release in the GitHub UI before the workflow has
 run. The workflow refuses to attach files to a release that is already
@@ -63,15 +65,12 @@ push from starting a run.
    has assets, and the draft should be unchanged.
 5. Delete the rehearsal draft and the tag
    (`git push origin :refs/tags/v2.2.0-rehearsal.1`).
-6. Turn on immutable releases. Drafts can still take assets; publishing locks
-   them.
-7. Follow-up PR: let the draft job publish automatically after its checks pass.
-
 ## Repository settings
 
 The workflow does not control these. Review them separately:
 
-- Turn on immutable releases once the rehearsal passes.
+- Enable immutable releases before using automatic publishing. Drafts can
+  still take assets; publishing locks the tag and assets.
 - Add a tag ruleset for `v*` that limits who can create, move, or delete
   release tags, and review its bypass list.
 - Admins and anyone with write access can still publish a release by hand.
