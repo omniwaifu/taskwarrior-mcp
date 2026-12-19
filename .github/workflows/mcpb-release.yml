@@ -1,9 +1,8 @@
 name: Build and Release MCPB Bundle
 
 # Draft-first release flow. Pushing a signed vX.Y.Z tag builds and tests the
-# bundle with read-only permissions, then a separate job attaches that exact
-# file to a draft release and checks it byte for byte. Publishing the draft is
-# a manual step for now; automatic publishing comes after a rehearsal.
+# bundle, then a separate job attaches and verifies the exact bytes before
+# publishing. Manual runs stop at a verified draft, including rehearsals.
 # Assets on a published release are never replaced. See docs/releasing.md.
 
 on:
@@ -264,7 +263,7 @@ jobs:
           # No --clobber: an existing asset with the same name fails the upload.
           gh release upload "$TAG" "release/$ASSET" "release/$ASSET.sha256"
 
-      - name: Verify the draft holds exactly the tested files
+      - name: Verify draft bytes and publish stable tag pushes
         env:
           RELEASE_ID: ${{ steps.draft.outputs.id }}
         run: |
@@ -290,5 +289,25 @@ jobs:
           cmp "check/$ASSET.sha256" "release/$ASSET.sha256" || fail "Downloaded checksum file differs."
           echo "Draft $RELEASE_ID holds the tested bundle byte for byte."
 
-      - name: Leave the verified draft for review
-        run: echo "Verified draft for $TAG is ready. Publish it in GitHub, or delete it after a rehearsal."
+          if [ "$GITHUB_EVENT_NAME" != push ]; then
+            echo "Manual run: leaving verified draft $RELEASE_ID unpublished."
+            exit 0
+          fi
+
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$GITHUB_REF" == "refs/tags/$TAG" ]] \
+            || fail "Automatic publication requires a stable version tag push."
+          ref_sha=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)
+          now=$(gh api "repos/$GH_REPO/git/tags/$ref_sha" --jq .object.sha)
+          [ "$now" = "$SHA" ] || fail "$TAG no longer points at the tested commit."
+
+          current=$(gh api "repos/$GH_REPO/releases/$RELEASE_ID")
+          jq -e --arg tag "$TAG" '.draft == true and .prerelease == false and .tag_name == $tag' \
+            <<<"$current" >/dev/null || fail "The verified release is no longer a stable draft for $TAG."
+          asset_set() { jq -c '[.assets[] | {id, name, digest}] | sort_by(.id)'; }
+          [ "$(asset_set <<<"$current")" = "$(asset_set <<<"$release")" ] \
+            || fail "Draft assets changed after verification."
+
+          published=$(gh api -X PATCH "repos/$GH_REPO/releases/$RELEASE_ID" -F draft=false)
+          jq -e --arg tag "$TAG" '.draft == false and .tag_name == $tag' \
+            <<<"$published" >/dev/null || fail "GitHub did not confirm publication for $TAG."
+          echo "Published verified release: $(jq -r .html_url <<<"$published")"
